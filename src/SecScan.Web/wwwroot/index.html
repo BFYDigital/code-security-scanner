@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SecScan</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div class="brand">🛡️ SecScan <span>Güvenlik Tarayıcı</span></div>
+  <nav>
+    <button data-tab="scan" class="active">Yeni Tarama</button>
+    <button data-tab="reports">Raporlar</button>
+    <button data-tab="connections">Bağlantılar</button>
+    <button data-tab="rules">Kurallar</button>
+    <button data-tab="update">Zafiyet Verisi</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ======================= TARAMA ======================= -->
+  <section id="tab-scan" class="tab active">
+    <div id="scan-form" class="card">
+      <h2>Ne taranacak?</h2>
+      <div class="source-toggle">
+        <label><input type="radio" name="srctype" value="local" checked> 📁 Yerel klasör</label>
+        <label><input type="radio" name="srctype" value="repo"> 🌐 Git repository <small>(GitHub · GitLab · Bitbucket)</small></label>
+      </div>
+      <label class="field" id="src-local">
+        <span>Kaynak kod klasörü</span>
+        <div class="row">
+          <input id="source" placeholder="örn. E:\BFY\GIT\proje\Backend\CMSAPI\Dashboard" autocomplete="off">
+          <button type="button" class="secondary" id="browse">📁 Gözat</button>
+        </div>
+        <div id="recent" class="chips"></div>
+      </label>
+      <div id="src-repo" class="hidden">
+        <p id="no-conn" class="warn hidden">Henüz bağlantı yok. <a href="#" id="goto-conn">Bağlantılar</a> sekmesinden GitHub, GitLab veya Bitbucket hesabınızı bağlayın.</p>
+        <div class="grid2 repo-grid">
+          <label class="field"><span>Bağlantı</span><select id="conn"></select></label>
+          <label class="field"><span>Repository <i id="repo-count"></i></span>
+            <div class="row"><input id="repo-search" placeholder="Ara (ad veya sahip)…" autocomplete="off"><button type="button" class="secondary" id="repo-reload" title="Listeyi yenile">↻</button></div>
+          </label>
+        </div>
+        <select id="repo" size="8" class="repo-list"></select>
+        <div id="repo-error" class="error"></div>
+        <label class="field branch-field"><span>Branch <i>(boş = varsayılan branch)</i></span>
+          <input id="branch" list="branch-list" autocomplete="off"><datalist id="branch-list"></datalist></label>
+        <p class="muted small-note">Repository geçici bir klasöre yüzeysel (<code>--depth 1</code>) klonlanır, taranır ve tarama bitince silinir. Bilgisayarda <b>git</b> kurulu olmalıdır.</p>
+      </div>
+
+      <h3>Tarama türleri</h3>
+      <div class="modules">
+        <label class="module"><input type="checkbox" id="m-sast" checked>
+          <div><b>Kaynak kod (SAST)</b><small>SQL injection, SSRF, path traversal, yetkisiz endpoint, upload, JWT, CORS, kripto…</small></div></label>
+        <label class="module"><input type="checkbox" id="m-sca" checked>
+          <div><b>Bağımlılıklar (SCA)</b><small>NuGet/npm paketleri güncel CVE veritabanlarına karşı (OSV, CISA KEV, EPSS)</small></div></label>
+        <label class="module"><input type="checkbox" id="m-config" checked>
+          <div><b>Konfigürasyon</b><small>appsettings, web.config, nuget.config, Dockerfile içindeki parola ve hatalı ayarlar</small></div></label>
+        <label class="module"><input type="checkbox" id="m-dast">
+          <div><b>Canlı test (DAST)</b><small>Çalışan API'ye istek atar: yetki atlatma, JWT, CORS, açık Swagger, enjeksiyon</small></div></label>
+      </div>
+
+      <div id="dast-box" class="subcard hidden">
+        <p class="warn">⚠️ Canlı testi yalnızca test etme yetkiniz olan ortamlarda (test/staging) çalıştırın.</p>
+        <label class="field"><span>Hedef adres</span><input id="target" placeholder="https://test-cms.local/api/"></label>
+        <label class="field"><span>Swagger/OpenAPI adresi <i>(opsiyonel)</i></span><input id="openapi" placeholder="https://test-cms.local/swagger/v1/swagger.json"></label>
+        <label class="field"><span>Bearer token <i>(opsiyonel — yetkili testler ve JWT manipülasyonu için)</i></span><input id="token" type="password" autocomplete="off"></label>
+        <div class="checks">
+          <label><input type="checkbox" id="active"> Enjeksiyon payload'ları gönder (SQLi, XSS, LFI…)</label>
+          <label><input type="checkbox" id="unsafe"> POST/PUT/DELETE ile de dene <b class="danger">(veri değiştirebilir)</b></label>
+          <label><input type="checkbox" id="insecure"> TLS sertifika doğrulamasını kapat</label>
+        </div>
+      </div>
+
+      <details class="advanced">
+        <summary>Gelişmiş seçenekler</summary>
+        <div class="grid2">
+          <label class="field"><span>En düşük önem</span>
+            <select id="minsev"><option value="info">Bilgi (hepsi)</option><option value="low">Düşük</option><option value="medium">Orta</option><option value="high">Yüksek</option><option value="critical">Kritik</option></select></label>
+          <label class="field"><span>Hariç tutulacak yollar <i>(her satıra bir glob)</i></span><textarea id="excludes" rows="2" placeholder="**/Tests/**"></textarea></label>
+        </div>
+        <label class="inline"><input type="checkbox" id="offline"> Çevrimdışı (internete çıkma, önbellekteki zafiyet verisini kullan)</label>
+      </details>
+
+      <div class="actions">
+        <span id="form-error" class="error"></span>
+        <button id="start" class="primary">▶ Taramayı Başlat</button>
+      </div>
+    </div>
+
+    <div id="scan-run" class="card hidden">
+      <div class="run-head">
+        <h2 id="run-title">Tarama sürüyor…</h2>
+        <div>
+          <button id="cancel" class="secondary">İptal</button>
+          <button id="new-scan" class="secondary hidden">＋ Yeni tarama</button>
+        </div>
+      </div>
+      <div id="progress" class="progress"><div></div></div>
+      <pre id="log"></pre>
+      <div id="result" class="hidden">
+        <div id="summary" class="sev-cards"></div>
+        <div class="row">
+          <a id="open-report" class="primary btn" target="_blank">Raporu yeni sekmede aç</a>
+          <a id="dl-md" class="secondary btn">Markdown indir</a>
+          <a id="dl-json" class="secondary btn">JSON indir</a>
+        </div>
+        <iframe id="report-frame" title="Rapor"></iframe>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= RAPORLAR ======================= -->
+  <section id="tab-reports" class="tab">
+    <div class="card">
+      <div class="run-head"><h2>Geçmiş raporlar</h2><button class="secondary" id="reload-reports">↻ Yenile</button></div>
+      <table class="list">
+        <thead><tr><th>Tarih</th><th>Kaynak / Hedef</th><th>Kritik</th><th>Yüksek</th><th>Orta</th><th>Düşük</th><th></th></tr></thead>
+        <tbody id="reports-body"></tbody>
+      </table>
+      <p id="reports-empty" class="muted hidden">Henüz rapor yok. "Yeni Tarama" sekmesinden bir tarama başlatın.</p>
+    </div>
+    <div id="report-view" class="card hidden">
+      <div class="run-head"><h2 id="report-view-title"></h2><button class="secondary" id="close-report">Kapat</button></div>
+      <iframe id="report-view-frame" title="Rapor"></iframe>
+    </div>
+  </section>
+
+  <!-- ======================= BAĞLANTILAR ======================= -->
+  <section id="tab-connections" class="tab">
+    <div class="card">
+      <h2 id="conn-form-title">Yeni bağlantı</h2>
+      <p class="muted">GitHub, GitLab veya Bitbucket hesabınızı bir erişim token'ı ile bağlayın; repository'leriniz "Yeni Tarama" sekmesinde listelenir.
+        Token'lar bu bilgisayarda Windows kullanıcınıza bağlı olarak şifrelenmiş saklanır ve arayüze geri gönderilmez.</p>
+      <div class="providers">
+        <label><input type="radio" name="provider" value="GitHub" checked> GitHub</label>
+        <label><input type="radio" name="provider" value="GitLab"> GitLab</label>
+        <label><input type="radio" name="provider" value="Bitbucket"> Bitbucket</label>
+      </div>
+      <div class="grid2 conn-grid">
+        <label class="field"><span>Bağlantı adı</span><input id="c-name" placeholder="örn. Şirket GitLab" autocomplete="off"></label>
+        <label class="field" id="c-base-field"><span>Sunucu adresi <i id="c-base-hint"></i></span><input id="c-base" autocomplete="off"></label>
+        <label class="field bb-only"><span>Atlassian e-posta <i>(API token için; workspace/repository access token'da boş bırakın)</i></span><input id="c-user" autocomplete="off"></label>
+        <label class="field bb-only"><span>Workspace <i>(opsiyonel; access token kullanıyorsanız zorunlu)</i></span><input id="c-ws" autocomplete="off"></label>
+        <label class="field"><span>Erişim token'ı <i id="c-token-hint"></i></span><input id="c-token" type="password" autocomplete="new-password"></label>
+      </div>
+      <div id="c-help" class="subcard help"></div>
+      <div class="actions">
+        <span id="c-msg"></span>
+        <button id="c-cancel" class="secondary hidden">Vazgeç</button>
+        <button id="c-save" class="primary">🔗 Test et ve kaydet</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Bağlantılarım</h2>
+      <table class="list"><tbody id="conn-body"></tbody></table>
+      <p id="conn-empty" class="muted hidden">Henüz bağlantı yok.</p>
+    </div>
+  </section>
+
+  <!-- ======================= KURALLAR ======================= -->
+  <section id="tab-rules" class="tab">
+    <div class="card">
+      <h2>Yeni kural ekle</h2>
+      <p class="muted">Kurallar YAML'dır. Bir şablon seçin, düzenleyin, <b>Doğrula</b> ile kontrol edip <b>Kaydet</b>'e basın. Kaydedilen kurallar bir sonraki taramada otomatik kullanılır.</p>
+      <div class="row">
+        <select id="template">
+          <option value="">— Şablon seç —</option>
+          <option value="pattern">Kodda desen ara (regex)</option>
+          <option value="config">Konfigürasyon dosyasında ara</option>
+          <option value="sink">Tehlikeli metot (taint sink)</option>
+          <option value="sanitizer">Güvenli yardımcı metot (sanitizer)</option>
+          <option value="package">Yasaklı / eski paket</option>
+          <option value="dast">Canlı test atağı (DAST)</option>
+        </select>
+        <input id="rule-name" placeholder="dosya adı (örn. kurum-kurallari)">
+      </div>
+      <textarea id="rule-yaml" rows="16" spellcheck="false" placeholder="rules:&#10;  - id: ORG-001&#10;    ..."></textarea>
+      <div class="actions">
+        <span id="rule-msg"></span>
+        <button id="rule-validate" class="secondary">✓ Doğrula</button>
+        <button id="rule-save" class="primary">💾 Kaydet</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Eklediğim kurallar</h2>
+      <p class="muted" id="user-dir"></p>
+      <table class="list"><tbody id="user-rules"></tbody></table>
+      <p id="user-rules-empty" class="muted hidden">Henüz eklenmiş kural yok.</p>
+    </div>
+
+    <div class="card">
+      <div class="run-head"><h2>Yüklü tüm kurallar <span id="rules-count" class="muted"></span></h2>
+        <input id="rules-filter" placeholder="Ara…"></div>
+      <p class="muted" id="builtin"></p>
+      <div id="rules-warnings" class="error"></div>
+      <table class="list small">
+        <thead><tr><th>Kural</th><th>Tür</th><th>Önem</th><th>Başlık</th></tr></thead>
+        <tbody id="rules-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ======================= GÜNCELLEME ======================= -->
+  <section id="tab-update" class="tab">
+    <div class="card">
+      <h2>Zafiyet verisi</h2>
+      <p>Paket zafiyetleri her taramada <b>OSV.dev</b>'den canlı çekilir; yeni bir CVE yayınlandığında ek bir işlem gerekmez.
+        Aşağıdaki buton CISA'nın <b>aktif istismar edilen zafiyetler</b> kataloğunu (KEV) yeniden indirir, OSV önbelleğini temizler
+        ve eklediğiniz uzak kural paketlerini günceller.</p>
+      <button id="run-update" class="primary">⟳ Şimdi güncelle</button>
+      <pre id="update-log" class="hidden"></pre>
+    </div>
+  </section>
+</main>
+
+<!-- Klasör seçici -->
+<div id="picker" class="modal hidden">
+  <div class="modal-body">
+    <div class="run-head"><h2>Klasör seç</h2><button class="secondary" id="picker-close">✕</button></div>
+    <div class="row"><button class="secondary" id="picker-up">⬆ Üst klasör</button><code id="picker-path"></code></div>
+    <ul id="picker-list"></ul>
+    <div class="actions"><span class="muted">📦 = proje klasörü (.sln / .csproj / package.json içeriyor)</span><button class="primary" id="picker-select">Bu klasörü seç</button></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

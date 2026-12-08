@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SecScan.Web/SecScan.Web.csproj" />
+    <Project Path="src/SecScan/SecScan.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SecScan.Tests/SecScan.Tests.csproj" />
+  </Folder>
+</Solution>

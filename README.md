@@ -1,0 +1,228 @@
+# SecScan
+
+.NET ile yazılmış, kural tabanlı ve genişletilebilir güvenlik tarayıcı. Tek komutla:
+
+| Modül | Ne yapar | Kaynak |
+|---|---|---|
+| **SAST** | C# kodunu Roslyn ile sözdizimsel olarak analiz eder: endpoint/yetki envanteri, prosedürler arası taint (veri akışı) analizi, SQL string birleştirme, SSRF, path traversal, upload doğrulaması + regex kuralları (JWT, CORS, kripto, deserialization, JS/TS XSS…) | `rules/csharp/*.yaml` + yerleşik analizörler |
+| **SCA** | NuGet (`csproj` + `obj/project.assets.json` ile **geçişli** bağımlılıklar dahil) ve npm (`package-lock.json`) paketlerini **güncel** zafiyet veritabanlarına karşı kontrol eder | [OSV.dev](https://osv.dev) (GitHub Advisory, NVD, NuGet, npm…), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (sahada istismar edilenler), [FIRST EPSS](https://www.first.org/epss/) (istismar olasılığı), `rules/sca/eol.yaml` (EOL paket/framework) |
+| **CONFIG** | `appsettings*.json`, `web.config`, `nuget.config`, `Dockerfile`, `.env` … içinde düz metin parola, TLS kapatma, ayrıntılı hata, root container vb. | `rules/config/*.yaml` |
+| **DAST** | Çalışan uygulamaya istek atar: yetki atlatma (kaynakta `[Authorize]` olup token'sız 2xx dönenler), JWT `alg=none`/imzasız token, CORS origin yansıtma, güvenlik başlıkları, açık Swagger/.git/appsettings, `--active` ile SQLi/LFI/XSS/SSTI/SSRF/Command injection payload'ları | `rules/dast/*.yaml` |
+
+Rapor: **HTML** (filtrelenebilir), **Markdown**, **JSON**. Raporlarda bulunan gizli değerler maskelenir.
+
+## Arayüz (önerilen kullanım)
+
+Üç yoldan biriyle açın; tarayıcıda **http://127.0.0.1:5199** açılır (yalnızca bu bilgisayardan erişilebilir):
+
+1. **Çift tıkla:** `SecScan-UI.cmd`
+2. **Visual Studio:** `SecScan.slnx`'i açın → Solution Explorer'da **SecScan.Web**'e sağ tık → *Set as Startup Project* → **F5**
+3. **Komut satırı:** `dotnet run --project src\SecScan.Web`
+
+Sekmeler:
+
+| Sekme | Ne yapar |
+|---|---|
+| **Yeni Tarama** | **Yerel klasör** (yazın veya **📁 Gözat**) ya da **Git repository** (bağlantı → repository → branch) seçin, tarama türlerini işaretleyin, **Taramayı Başlat**. İlerleme canlı akar; bitince özet ve rapor sayfada açılır (HTML/MD/JSON indirilebilir). DAST için hedef adres, OpenAPI ve token alanları açılır. |
+| **Raporlar** | Önceki taramalar (`reports/` klasörü), önem dağılımıyla; görüntüle / sil. |
+| **Bağlantılar** | GitHub (Enterprise dahil), GitLab (self-hosted dahil) ve Bitbucket Cloud hesaplarını erişim token'ı ile bağla; test et / düzenle / sil. |
+| **Kurallar** | Şablondan yeni kural oluştur (regex, config, taint sink, sanitizer, yasaklı paket, DAST atağı), **Doğrula** ve **Kaydet**. Eklenen kurallar listelenir, düzenlenir/silinir; yüklü tüm kurallar aranabilir. |
+| **Zafiyet Verisi** | CISA KEV kataloğunu ve OSV önbelleğini yeniler, uzak kural paketlerini indirir. |
+
+### Git repository tarama
+
+| Sağlayıcı | Token | Gerekli izinler |
+|---|---|---|
+| **GitHub** / GitHub Enterprise | Personal access token (fine-grained önerilir) | *Contents: Read-only* (classic: `repo`) |
+| **GitLab** / self-hosted | Personal, grup veya proje access token'ı | `read_api`, `read_repository` |
+| **Bitbucket Cloud** | Atlassian API token (+ hesap e-postası) veya workspace/repository access token (+ workspace adı) | `read:repository:bitbucket`, `read:user:bitbucket` |
+
+- Seçilen branch geçici klasöre `git clone --depth 1` ile klonlanır, taranır ve tarama bitince silinir. **git** kurulu olmalıdır (2.31+).
+- Token'lar `%APPDATA%\SecScan\connections.json` içinde ASP.NET Data Protection (Windows'ta DPAPI, kullanıcıya bağlı) ile şifreli saklanır; arayüze geri gönderilmez. Git'e komut satırı yerine ortam değişkeniyle `Authorization` başlığı olarak iletilir, `.git/config`'e veya credential helper'a yazılmaz.
+- Klon adresi API'den sunucu tarafında alınır ve bağlantının sunucusuyla eşleşmesi zorunludur; token başka bir adrese gönderilmez.
+- Rapordaki "Kaynak" alanında repository adresi ve branch görünür. Not: SCA geçişli NuGet bağımlılıkları için `obj/project.assets.json` gerekir; repository'de genellikle bulunmadığından yalnızca doğrudan bağımlılıklar kontrol edilir.
+
+## Komut satırı (CI/CD için)
+
+```powershell
+cd E:\BFY\GIT\security-scanner
+dotnet build -c Release
+# doğrudan:
+dotnet run --project src\SecScan -- scan <kaynak-klasör>
+# veya global tool olarak:
+dotnet pack src\SecScan -c Release -o .\nupkg
+dotnet tool install -g secscan --add-source .\nupkg
+secscan scan <kaynak-klasör>
+```
+
+## Kullanım
+
+```powershell
+# Kaynak kod + bağımlılık + konfigürasyon
+secscan scan E:\repo\Backend\CMSAPI\Dashboard --out .\report
+
+# + çalışan API'ye dinamik test (yalnızca yetkili olduğunuz ortamlarda!)
+secscan scan E:\repo\Backend\CMSAPI\Dashboard --target https://test-cms.local/api/ --token <jwt> --active
+
+# Sadece DAST, Swagger'dan endpoint keşfi
+secscan dast --target https://test-cms.local/ --openapi https://test-cms.local/swagger/v1/swagger.json
+
+# CI: yüksek ve üstü bulgu varsa pipeline'ı kır
+secscan scan . --format md,json --fail-on high --min-severity low
+
+# Zafiyet istihbaratını ve uzak kural paketlerini güncelle
+secscan update
+
+# Kuralları listele
+secscan rules list
+```
+
+| Seçenek | Açıklama |
+|---|---|
+| `--only sast,sca,config,dast` | Çalışacak modüller |
+| `--out`, `--format html,md,json` | Rapor klasörü / formatları |
+| `--rules <klasör>` | Ek kural klasörü (birden çok kez) |
+| `--exclude <glob>` | Hariç tutulacak yollar (`**/Tests/**`) |
+| `--min-severity`, `--fail-on` | Raporlama eşiği / CI çıkış kodu eşiği |
+| `--offline` | İnternete çıkmaz; önbellek + yerel kurallar |
+| `--target`, `--openapi`, `--token` | DAST hedefi, OpenAPI kaynağı, Bearer token |
+| `--unsafe` | DAST'ta GET dışı metotları da dener (veri değiştirebilir!) |
+| `--active` | Enjeksiyon payload'ları gönderir |
+| `--delay <ms>`, `--insecure` | İstek aralığı, TLS doğrulamasını kapatma (test ortamı) |
+
+## Güncel zafiyet verisi nasıl geliyor?
+
+- **Paket CVE'leri** her taramada OSV.dev'den canlı sorgulanır (yalnızca paket adı + sürüm gönderilir, kod gönderilmez). OSV; GitHub Security Advisories, NVD, NuGet ve npm advisory'lerini birleştirir. Yeni bir CVE yayınlandığında **kural yazmanıza gerek kalmadan** bir sonraki taramada görünür.
+- **CISA KEV**: Eşleşen CVE sahada aktif istismar ediliyorsa bulgu otomatik **KRİTİK** yapılır ve etiketlenir.
+- **EPSS**: Her CVE için önümüzdeki 30 günde istismar olasılığı rapora eklenir.
+- Önbellek: `%LOCALAPPDATA%\SecScan\cache` (KEV 24 saat, OSV detay 3 gün). `secscan update` hepsini tazeler.
+
+## Kural ekleme (kod yazmadan)
+
+Kurallar YAML'dır ve şu sırayla yüklenir; aynı `id` sonra gelen tarafından **ezilir** (`disabled: true` ile kapatılabilir):
+
+1. `<secscan>/rules/**` — yerleşik kurallar
+2. `%APPDATA%\SecScan\rules/**` — kullanıcı kuralları (`secscan rules add <dosya|url>`)
+3. `<taranan-proje>/.secscan/rules/**` — projeye özel kurallar (repo ile birlikte versiyonlanır)
+4. `--rules <klasör>`
+
+Bir YAML dosyası aşağıdaki bölümlerin herhangi birini içerebilir:
+
+### 1. Regex kuralı (`rules`)
+
+```yaml
+rules:
+  - id: ORG-CS-001
+    title: Eski şifreleme yardımcı sınıfı kullanılıyor
+    category: SAST            # veya CONFIG
+    severity: high            # critical|high|medium|low|info
+    confidence: medium
+    cwe: CWE-327
+    owasp: A02:2021 Cryptographic Failures
+    files: ['**/*.cs']
+    exclude-files: ['**/Tests/**']
+    patterns: ['LegacyCrypto\.Encrypt\(']
+    not-patterns: ['^\s*//']
+    file-must-contain: []     # hepsi dosyada olmalı
+    file-must-not-contain: [] # biri varsa kural uygulanmaz
+    multiline: false          # true: tüm dosyada çok satırlı arama
+    message: LegacyCrypto DES kullanıyor.
+    remediation: AesGcm'e geçin.
+    references: [https://example.com/wiki/crypto]
+```
+
+### 2. Taint sink / kaynak / sanitizer (`sinks`, `sources`, `sanitizers`, `validators`)
+
+Controller action parametreleri otomatik olarak güvenilmeyen veri kabul edilir ve çağrı zinciri boyunca (yardımcı sınıflar, servisler) takip edilir.
+
+```yaml
+sources:
+  - '\bMyCustomContext\.RawInput\b'     # ek güvenilmeyen veri kaynağı (regex)
+
+sinks:
+  - id: ORG-SQLI-001
+    title: SQL Injection - PublishService.Command
+    kind: sql                           # sql|ssrf|path|command|redirect|...
+    severity: critical
+    methods: [Command, CommandAsync]    # çağrılan metot adı
+    receiver: '_publishService'         # (opsiyonel) alıcı ifadesine regex
+    object-creations: []                # new X(...) için tip adları
+    args: [0]                           # kontrol edilecek argümanlar (boş = hepsi)
+    message: Yayın SQL'i kullanıcı verisi içeriyor.
+
+sanitizers:
+  sql: [SqlValue, EscapeSql]            # çıktısı güvenli kabul edilen metotlar
+validators:
+  ssrf: [IsAllowedHost]                 # değişkeni doğrulayan çağrı aynı metotta varsa bulgu düşer
+```
+
+### 3. EOL / terk edilmiş paket (`packages`, `frameworks`)
+
+```yaml
+packages:
+  - id: ORG-EOL-001
+    name: '/^Contoso\.Legacy\..*/'   # tam ad veya /regex/
+    ecosystem: NuGet                 # veya npm
+    below: '3.0.0'                   # opsiyonel
+    severity: medium
+    message: Eski iç kütüphane.
+    replacement: Contoso.Core 3.x
+```
+
+### 4. DAST atağı (`dast`, `sensitive-paths`)
+
+```yaml
+dast:
+  - id: ORG-DAST-001
+    title: NoSQL injection
+    severity: high
+    inject: [query]                  # query|path
+    payloads: ['{"$ne":null}', "';return true;//"]
+    detect: ['MongoError', 'BSON']   # yanıtta aranacak regex
+    reflection: false                # true: payload HTML'de aynen dönerse
+sensitive-paths:
+  - internal/admin
+```
+
+### 5. Uzak kural paketleri
+
+```yaml
+remote-rule-packs:
+  - https://raw.githubusercontent.com/<org>/secscan-rules/main/company.yaml
+```
+
+`secscan update` bu adresleri (ve `secscan rules add <url>` ile eklenenleri) `%APPDATA%\SecScan\rules\remote` altına indirir.
+
+## Bulgu bastırma
+
+Yanlış pozitif için ilgili satıra veya bir üst satıra:
+
+```csharp
+// secscan-ignore: CS-SSRF-001  (açıklama: host whitelist'i ProxyHandler'da uygulanıyor)
+```
+
+`secscan-ignore` (id'siz) o satırdaki tüm kuralları bastırır.
+
+## Yerleşik analizörler
+
+| Kural | Açıklama |
+|---|---|
+| `CS-AUTH-001` | Yetkilendirmesiz endpoint; `//[Authorize]` yorumlanmışsa **KRİTİK** |
+| `CS-AUTH-002` | Durum değiştiren işlem yalnızca `[Authorize]` ile korunuyor, aynı controller'da permission politikaları var |
+| `CS-AUTH-003` | `[AllowAnonymous]` durum değiştiren işlem (bilgi) |
+| `CS-SQLI-001` | SQL metni içinde tırnak arasına (`N'{x}'`, `"'" + x + "'"`, `string.Format("'{0}'")`) kaçışsız değer. Değer HTTP isteğinden geliyorsa **KRİTİK** |
+| `CS-UPLOAD-001/2/3` | Upload: whitelist yok / yalnız Content-Type / içerik (magic byte) doğrulaması yok |
+
+Taint sink kuralları: `CS-SQLI-002/003`, `CS-SSRF-001/002/003`, `CS-PATH-001/002`, `CS-CMDI-001`, `CS-REDIRECT-001`, `CS-DESER-001`, `CS-XXE-001`, `CS-LDAP-001` (`rules/csharp/taint.yaml`).
+
+## Sınırlamalar
+
+- SAST sözdizimi seviyesindedir (derleme gerekmez, hızlıdır) — tip bilgisi olmadığından sezgiseldir; bulgu "Güven" alanıyla birlikte değerlendirilmelidir.
+- İkinci derece (veritabanına yazılıp sonra okunan) veri akışları takip edilmez.
+- DAST'ı yalnızca test/staging gibi **yetkili olduğunuz** ortamlarda kullanın; `--unsafe` veri değiştirebilir.
+
+## Geliştirme
+
+```powershell
+dotnet test
+```

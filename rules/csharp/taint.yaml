@@ -1,0 +1,176 @@
+# Taint (veri akışı) tanımları.
+#  sources    : Kullanıcı kontrolündeki veriyi temsil eden ifadeler (regex, üye erişimi metnine uygulanır).
+#               Controller action parametreleri her zaman kaynak kabul edilir.
+#  sinks      : Kontrolsüz verinin ulaşmaması gereken metotlar / constructor'lar.
+#  sanitizers : Çıktısı ilgili tür için güvenli kabul edilen metotlar (kind -> metot adları, "any" = tümü).
+#  validators : Bir değişkeni argüman olarak alan çağrı aynı metotta varsa o değişken doğrulanmış sayılır.
+# Projeye özel ek tanımları <proje>/.secscan/rules/*.yaml içine koyabilirsiniz.
+
+sources:
+  - '\bRequest\.(Query|Form|Headers|Cookies|Body|Path|QueryString|RouteValues|RawUrl)\b'
+  - '\bHttpContext\.Request\.'
+  - '\.FileName$'
+  - '\bRouteData\.Values\b'
+  - '\bEnvironment\.GetCommandLineArgs\b'
+
+sanitizers:
+  any: [GetFileName, GetFileNameWithoutExtension, ToSlug, GenerateSlug, Slugify, HtmlEncode, UrlEncode, EscapeDataString, NewGuid]
+  sql: [EscapeSql, SqlEscape, SqlString, SqlLiteral, SqlStr, QuoteSql, SqlQuote, Literal, NString, SqlNullableString, SqlValue]
+  path: [GetFileName, GetSafeFileName, SanitizeFileName, ToSafeFileName, GetRandomFileName]
+  ssrf: []
+  redirect: [IsLocalUrl, LocalRedirect]
+  xss: [HtmlEncode, Encode, Sanitize]
+
+validators:
+  path: [IsPathInside, IsSubPathOf, EnsureInsideRoot, IsSafePath, ValidatePath]
+  ssrf: [IsAllowedHost, IsAllowedUrl, IsTrustedUrl, ValidateUrl, EnsureAllowedHost, IsWhitelisted]
+  redirect: [IsLocalUrl]
+  upload: [IsAllowedUpload, IsAllowedExtension, ValidateFile, ValidateUpload, CheckExtension, IsValidFile]
+  upload-content: [IsValidSignature, CheckSignature, ValidateSignature, IsValidImage]
+
+sinks:
+  - id: CS-SQLI-002
+    title: SQL Injection - ham SQL API'sine kontrolsüz veri
+    kind: sql
+    severity: critical
+    cwe: CWE-89
+    owasp: A03:2021 Injection
+    methods: [ExecuteSqlRaw, ExecuteSqlRawAsync, FromSqlRaw, SqlQueryRaw, ExecuteSqlCommand, ExecuteSqlCommandAsync]
+    object-creations: [SqlCommand, NpgsqlCommand, OracleCommand, MySqlCommand, SqliteCommand, SqlDataAdapter]
+    args: [0]
+    message: Ham SQL metni kullanıcı girdisi içeriyor.
+    remediation: Parametreli sorgu kullanın (FromSqlInterpolated/ExecuteSqlInterpolated veya SqlParameter).
+    references: [https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html]
+
+  - id: CS-SQLI-003
+    title: SQL Injection - Dapper sorgusuna kontrolsüz veri
+    kind: sql
+    severity: critical
+    cwe: CWE-89
+    owasp: A03:2021 Injection
+    methods: [Query, QueryAsync, QueryFirst, QueryFirstOrDefault, QueryFirstOrDefaultAsync, QuerySingle, QueryMultiple, Execute, ExecuteAsync, ExecuteScalar, ExecuteScalarAsync]
+    receiver: '(?i)(conn|connection|db|dapper|sql)'
+    args: [0]
+    message: Dapper ile çalıştırılan SQL metni kullanıcı girdisi içeriyor.
+    remediation: SQL metnini sabit tutun, değerleri anonim parametre nesnesiyle geçin (new { id }).
+
+  - id: CS-SSRF-001
+    title: SSRF - sunucu tarafı istek kontrolsüz URL'e gidiyor
+    kind: ssrf
+    severity: high
+    cwe: CWE-918
+    owasp: A10:2021 Server-Side Request Forgery
+    methods: [GetAsync, PostAsync, PutAsync, DeleteAsync, PatchAsync, GetStringAsync, GetStreamAsync, GetByteArrayAsync,
+              DownloadFile, DownloadFileAsync, DownloadFileTaskAsync, DownloadString, DownloadStringAsync, DownloadStringTaskAsync,
+              DownloadData, DownloadDataAsync, DownloadDataTaskAsync, OpenRead, OpenReadAsync, UploadString, UploadData, CreateHttp]
+    receiver: '(?i)(client|http|web|wc|downloader|request|\bhc\b)'
+    args: [0]
+    message: Uygulama, istek verisiyle belirlenen bir adrese sunucu tarafından HTTP isteği atıyor; iç ağ (169.254.169.254, localhost, intranet) taranabilir veya erişilebilir.
+    remediation: Hedef host'u sabit bir whitelist ile doğrulayın, yalnızca https şemasına izin verin, DNS çözümlemesinden sonra özel/loopback IP'leri reddedin ve yönlendirmeleri kapatın.
+    references: [https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html]
+
+  - id: CS-SSRF-003
+    title: SSRF - HttpRequestMessage kontrolsüz URL
+    kind: ssrf
+    severity: high
+    cwe: CWE-918
+    owasp: A10:2021 Server-Side Request Forgery
+    object-creations: [HttpRequestMessage]
+    args: [1]
+    message: HTTP isteği istek verisiyle belirlenen bir adrese oluşturuluyor.
+    remediation: Hedef host'u whitelist ile doğrulayın; özel/loopback IP'leri reddedin.
+
+  - id: CS-SSRF-002
+    title: SSRF - WebRequest.Create kontrolsüz URL
+    kind: ssrf
+    severity: high
+    cwe: CWE-918
+    owasp: A10:2021 Server-Side Request Forgery
+    methods: [Create]
+    receiver: '^(System\.Net\.)?(Http)?WebRequest$'
+    args: [0]
+    message: WebRequest kontrolsüz URL ile oluşturuluyor.
+    remediation: URL'i host whitelist'i ile doğrulayın.
+
+  - id: CS-PATH-001
+    title: Path Traversal - dosya sistemi işlemine kontrolsüz yol
+    kind: path
+    severity: high
+    cwe: CWE-22
+    owasp: A01:2021 Broken Access Control
+    methods: [WriteAllBytes, WriteAllBytesAsync, WriteAllText, WriteAllTextAsync, WriteAllLines, AppendAllText, ReadAllText, ReadAllTextAsync,
+              ReadAllBytes, ReadAllBytesAsync, ReadAllLines, OpenRead, OpenWrite, Open, Create, Delete, Move, Copy, CreateDirectory,
+              ExtractToDirectory, ExtractToFile]
+    receiver: '^(System\.IO\.)?(File|Directory|ZipFile)$'
+    object-creations: [FileStream, StreamWriter, StreamReader, FileInfo, DirectoryInfo]
+    message: Dosya/klasör yolu istek verisinden oluşturuluyor; '../' ile hedef klasör dışına yazılabilir/okunabilir.
+    remediation: Dosya adını Path.GetFileName ile temizleyin veya sunucuda (Guid) üretin; Path.GetFullPath sonucunun izinli kök klasör ile başladığını doğrulayın.
+    references: [https://owasp.org/www-community/attacks/Path_Traversal]
+
+  - id: CS-PATH-002
+    title: Path Traversal - controller dosya döndürüyor
+    kind: path
+    severity: high
+    cwe: CWE-22
+    owasp: A01:2021 Broken Access Control
+    methods: [PhysicalFile]
+    receiver: '^$'
+    args: [0]
+    message: İndirilecek dosya yolu istek verisinden türetiliyor.
+    remediation: Dosyayı ID ile veritabanından çözün; kullanıcıdan yol almayın.
+
+  - id: CS-CMDI-001
+    title: Command Injection - işlem başlatma
+    kind: command
+    severity: critical
+    cwe: CWE-78
+    owasp: A03:2021 Injection
+    methods: [Start]
+    receiver: '^(System\.Diagnostics\.)?Process$'
+    object-creations: [ProcessStartInfo]
+    message: İşletim sistemi komutu istek verisiyle oluşturuluyor.
+    remediation: Kullanıcı girdisini komut satırına koymayın; zorunluysa ArgumentList ve sıkı whitelist kullanın.
+
+  - id: CS-REDIRECT-001
+    title: Open Redirect
+    kind: redirect
+    severity: medium
+    cwe: CWE-601
+    owasp: A01:2021 Broken Access Control
+    methods: [Redirect, RedirectPermanent, RedirectPreserveMethod]
+    args: [0]
+    message: Yönlendirme adresi istek verisinden geliyor; kimlik avı için kullanılabilir.
+    remediation: LocalRedirect kullanın veya Url.IsLocalUrl ile doğrulayın.
+
+  - id: CS-DESER-001
+    title: Güvensiz deserialization
+    kind: deserialization
+    severity: critical
+    cwe: CWE-502
+    owasp: A08:2021 Software and Data Integrity Failures
+    methods: [Deserialize, DeserializeObject, UnsafeDeserialize]
+    receiver: '(?i)(BinaryFormatter|NetDataContractSerializer|SoapFormatter|LosFormatter|ObjectStateFormatter|JavaScriptSerializer)'
+    message: Kontrolsüz veri tehlikeli bir formatter ile deserialize ediliyor (uzaktan kod çalıştırma).
+    remediation: BinaryFormatter ve benzerlerini kaldırın; System.Text.Json ile tipli DTO kullanın.
+
+  - id: CS-XXE-001
+    title: XXE - kontrolsüz XML yükleme
+    kind: xxe
+    severity: medium
+    cwe: CWE-611
+    owasp: A05:2021 Security Misconfiguration
+    methods: [LoadXml]
+    message: Kullanıcı kaynaklı XML yükleniyor; DTD işleme açıksa harici varlık (XXE) saldırısı mümkün.
+    remediation: XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null } kullanın.
+
+  - id: CS-LDAP-001
+    title: LDAP Injection
+    kind: ldap
+    severity: high
+    cwe: CWE-90
+    owasp: A03:2021 Injection
+    object-creations: [DirectorySearcher]
+    methods: [FindOne, FindAll]
+    receiver: '(?i)searcher'
+    message: LDAP filtresi kullanıcı girdisiyle oluşturuluyor.
+    remediation: LDAP özel karakterlerini kaçışlayın (RFC 4515).

@@ -1,0 +1,93 @@
+# Desteği bitmiş (EOL), terk edilmiş veya kullanımdan kaldırılmış bileşenler.
+# Paket adı tam eşleşir; /regex/ biçiminde yazılırsa regex olarak değerlendirilir. below: verilirse yalnızca daha düşük sürümler raporlanır.
+# CVE bilgisi OSV.dev'den canlı çekildiği için burada yalnızca "advisory'si olmayan ama risk taşıyan" paketler tutulur.
+
+frameworks:
+  - pattern: '^(netcoreapp[123]\.\d|net5\.0|net6\.0|net7\.0|netstandard1\.\d)$'
+    severity: high
+    message: Hedef framework artık güvenlik güncellemesi almıyor.
+  - pattern: '^net(4[0-5]\d*|[23]\d*)$'
+    severity: medium
+    message: Eski .NET Framework sürümü; desteklenen sürüm 4.6.2+ / tercihen modern .NET.
+
+packages:
+  - id: SCA-EOL-IDS4
+    name: '/^IdentityServer4(\..*)?$/'
+    severity: high
+    message: IdentityServer4 Aralık 2022'de EOL oldu; yeni güvenlik açıkları için yama yayınlanmıyor.
+    replacement: Duende IdentityServer, OpenIddict veya Microsoft.AspNetCore.Authentication.JwtBearer
+    references: [https://identityserver4.readthedocs.io/]
+
+  - id: SCA-EOL-SQLCLIENT
+    name: System.Data.SqlClient
+    severity: low
+    message: System.Data.SqlClient kullanımdan kaldırıldı (deprecated); yeni güvenlik düzeltmeleri Microsoft.Data.SqlClient'a geliyor.
+    replacement: Microsoft.Data.SqlClient
+    references: [https://techcommunity.microsoft.com/blog/sqlserver/announcement-system-data-sqlclient-package-is-now-deprecated/4227205]
+
+  - id: SCA-EOL-IONICZIP
+    name: Ionic.Zip
+    severity: high
+    message: Ionic.Zip bakımsız; Zip Slip (dizin dışına dosya yazma) açıkları içerir.
+    replacement: System.IO.Compression (ZipArchive) + girdi yolu doğrulaması
+    references: [https://github.com/advisories/GHSA-xhg6-9j5j-w4vf]
+
+  - id: SCA-EOL-DOTNETZIP
+    name: DotNetZip
+    severity: high
+    message: DotNetZip arşivlendi/terk edildi; CVE-2024-48510 (path traversal) için düzeltme yok.
+    replacement: System.IO.Compression
+    references: [https://github.com/haf/DotNetZip.Semverd]
+
+  - id: SCA-EOL-ASPNETCORE-LEGACY
+    name: '/^Microsoft\.AspNetCore\.(Mvc\.NewtonsoftJson|Owin|Authentication\.\w+|SignalR|Http\w*)$/'
+    below: '6.0.0'
+    severity: medium
+    message: ASP.NET Core 3.1/5.0 dönemine ait paket; desteklenmeyen sürüm modern runtime ile birlikte yüklenince yamalanmamış kod içerir.
+    replacement: Projenin hedef framework sürümüyle eşleşen paket sürümü
+
+  - id: SCA-EOL-MSEXT-LEGACY
+    name: '/^Microsoft\.Extensions\.(Http\.Polly|Logging\.\w+|Diagnostics\.HealthChecks)$/'
+    below: '6.0.0'
+    severity: low
+    message: Desteklenmeyen Microsoft.Extensions sürümü.
+    replacement: Hedef framework ile aynı ana sürüm
+
+  - id: SCA-EOL-EFCORE-DESIGN
+    name: Microsoft.EntityFrameworkCore.SqlServer.Design
+    severity: low
+    message: EF Core 1.x dönemine ait, kullanımdan kaldırılmış paket.
+    replacement: Microsoft.EntityFrameworkCore.Design
+
+  - id: SCA-EOL-SWASHBUCKLE-OLD
+    name: '/^Swashbuckle\.AspNetCore(\..*)?$/'
+    below: '6.0.0'
+    severity: low
+    message: Eski Swashbuckle sürümü; bağımlılık olarak getirdiği swagger-ui eski ve bilinen XSS açıkları içerebilir.
+    replacement: Swashbuckle.AspNetCore 6.x+ veya Microsoft.AspNetCore.OpenApi
+
+  - id: SCA-EOL-AUTOWRAPPER
+    name: '/^AutoWrapper(\..*)?$/'
+    severity: info
+    message: AutoWrapper uzun süredir güncellenmiyor.
+    replacement: ProblemDetails / özel middleware
+
+  - id: SCA-EOL-HEALTHCHECKS-OLD
+    name: '/^AspNetCore\.HealthChecks\..*$/'
+    below: '6.0.0'
+    severity: low
+    message: Çok eski HealthChecks sürümü (3.x); UI paketinin bilinen açıkları için güncel sürüm kullanın.
+    replacement: AspNetCore.HealthChecks.* 8.x+
+
+  - id: SCA-EOL-SERILOG-OLD
+    name: Serilog.Filters.Expressions
+    severity: info
+    message: Paket kullanımdan kaldırıldı.
+    replacement: Serilog.Expressions
+
+  - id: SCA-EOL-REQUEST
+    name: request
+    ecosystem: npm
+    severity: medium
+    message: request paketi 2020'de deprecated oldu; SSRF ile ilgili açıklar (CVE-2023-28155) düzeltilmedi.
+    replacement: undici / axios / fetch

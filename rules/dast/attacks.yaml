@@ -1,0 +1,126 @@
+# DAST: aktif saldırı kontrolleri (yalnızca --active ile) ve hassas yol listesi.
+# Yeni bir atak eklemek için listeye bir giriş ekleyin: payloads (gönderilecek değerler),
+# detect (yanıtta aranacak regex - herhangi biri) veya reflection: true (payload HTML yanıtta aynen dönerse).
+# inject: query | path
+
+sensitive-paths:
+  - swagger/index.html
+  - swagger/v1/swagger.json
+  - swagger/v2/swagger.json
+  - api-docs
+  - openapi.json
+  - .git/config
+  - .git/HEAD
+  - .env
+  - appsettings.json
+  - appsettings.Development.json
+  - appsettings.Production.json
+  - web.config
+  - healthchecks-ui
+  - health
+  - hc
+  - healthz
+  - metrics
+  - elmah.axd
+  - trace.axd
+  - hangfire
+  - Logs
+  - logs
+  - backup.zip
+  - db.bak
+  - .DS_Store
+  - server-status
+  - actuator/env
+  - phpinfo.php
+
+remote-rule-packs: []
+  # Örnek: ekip içi paylaşılan kural paketi ("secscan update" ile indirilir)
+  # - https://raw.githubusercontent.com/<org>/secscan-rules/main/company.yaml
+
+dast:
+  - id: DAST-SQLI-ERROR
+    title: SQL Injection (hata tabanlı)
+    severity: critical
+    cwe: CWE-89
+    owasp: A03:2021 Injection
+    inject: [query, path]
+    payloads: ["'", "1'\"", "' OR '1'='1", "1;--", "')", "1 AND 1=CONVERT(int,@@version)--"]
+    detect:
+      - 'Unclosed quotation mark'
+      - 'Incorrect syntax near'
+      - 'SqlException'
+      - 'Microsoft OLE DB Provider for SQL Server'
+      - 'syntax error at or near'
+      - 'Npgsql\.PostgresException'
+      - 'ORA-\d{5}'
+      - 'You have an error in your SQL syntax'
+      - 'SQLite(3)?::?SQLException|SQLITE_ERROR'
+      - 'Conversion failed when converting'
+    message: Tek tırnak içeren girdi veritabanı sözdizimi hatası üretti; girdi SQL'e kaçışsız ekleniyor.
+    remediation: Parametreli sorgu kullanın; hata detaylarını istemciye döndürmeyin.
+
+  - id: DAST-PATH-TRAVERSAL
+    title: Path Traversal / LFI
+    severity: high
+    cwe: CWE-22
+    owasp: A01:2021 Broken Access Control
+    inject: [query, path]
+    payloads: ["../../../../../../windows/win.ini", "..\\..\\..\\..\\..\\..\\windows\\win.ini", "../../../../../../etc/passwd", "....//....//....//....//etc/passwd", "%2e%2e%2f%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd", "../appsettings.json", "../../appsettings.json"]
+    detect: ['\[fonts\]|\[extensions\]|for 16-bit app support', 'root:x:0:0:', '"ConnectionStrings"\s*:']
+    message: Dosya yolu parametresiyle sunucudaki rastgele dosya okunabildi.
+    remediation: Dosyaları ID ile çözün; Path.GetFullPath + kök klasör kontrolü yapın.
+
+  - id: DAST-XSS-REFLECTED
+    title: Yansıyan XSS
+    severity: medium
+    cwe: CWE-79
+    owasp: A03:2021 Injection
+    inject: [query]
+    reflection: true
+    payloads: ["<secscan-x>\"'<svg/onload=alert(1)>", "\"><img src=x onerror=alert(1)>"]
+    message: Girdi HTML yanıtta kodlanmadan geri döndü.
+    remediation: Çıktıyı HTML encode edin (Razor otomatik yapar; Html.Raw / ham string döndürmeyin) ve CSP ekleyin.
+
+  - id: DAST-SSTI
+    title: Şablon enjeksiyonu (SSTI)
+    severity: high
+    cwe: CWE-1336
+    owasp: A03:2021 Injection
+    inject: [query]
+    payloads: ["{{7*7191}}", "${7*7191}", "@(7*7191)", "<%= 7*7191 %>"]
+    detect: ['50337']
+    message: Girdi sunucu tarafında şablon ifadesi olarak değerlendirildi.
+    remediation: Kullanıcı girdisini şablon olarak derlemeyin.
+
+  - id: DAST-SSRF-PARAM
+    title: SSRF (bulut metadata erişimi)
+    severity: critical
+    cwe: CWE-918
+    owasp: A10:2021 Server-Side Request Forgery
+    inject: [query]
+    payloads: ["http://169.254.169.254/latest/meta-data/", "http://169.254.169.254/metadata/instance?api-version=2021-02-01", "http://metadata.google.internal/computeMetadata/v1/"]
+    detect: ['ami-id|instance-id|iam/security-credentials', '"compute"\s*:\s*\{', 'computeMetadata']
+    message: Uygulama, parametreyle verilen iç adrese istek atıp yanıtı döndürdü.
+    remediation: URL parametrelerini host whitelist ile doğrulayın; metadata IP'lerine çıkışı engelleyin.
+
+  - id: DAST-CMDI
+    title: OS Command Injection
+    severity: critical
+    cwe: CWE-78
+    owasp: A03:2021 Injection
+    inject: [query]
+    payloads: ["|echo secscan$((7191*7))", "& echo secscan7191x7 &", ";echo secscan$((7191*7))"]
+    detect: ['secscan50337', 'secscan7191x7(?! &)']
+    message: Girdi işletim sistemi komutu olarak çalıştırıldı.
+    remediation: Kabuk komutlarına kullanıcı girdisi vermeyin.
+
+  - id: DAST-OPEN-REDIRECT
+    title: Open Redirect
+    severity: low
+    cwe: CWE-601
+    owasp: A01:2021 Broken Access Control
+    inject: [query]
+    payloads: ["https://evil-secscan.example/"]
+    detect: ['evil-secscan\.example']
+    message: Yanıt, parametredeki harici adrese yönlendirme/bağlantı içeriyor.
+    remediation: Yalnızca yerel URL'lere yönlendirin.

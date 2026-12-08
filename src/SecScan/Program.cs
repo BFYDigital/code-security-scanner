@@ -1,0 +1,257 @@
+using System.Diagnostics;
+using System.Text;
+using SecScan.Analyzers;
+using SecScan.Analyzers.CSharp;
+using SecScan.Core;
+using SecScan.Dast;
+using SecScan.Reporting;
+using SecScan.Rules;
+using SecScan.Sca;
+
+namespace SecScan;
+
+public static class Program
+{
+    private const string Usage = """
+SecScan - SAST / SCA / Config / DAST güvenlik tarayıcı
+
+Kullanım:
+  secscan scan <kaynak-klasör> [seçenekler]     Kaynağı (ve --target verilirse çalışan uygulamayı) tara
+  secscan dast --target <url> [--src <klasör>]   Yalnızca dinamik test
+  secscan update                                 CISA KEV / OSV önbelleğini ve uzak kural paketlerini güncelle
+  secscan rules list [--rules <klasör>]          Yüklü kuralları listele
+  secscan rules add <dosya|url>                  Kullanıcı kural klasörüne YAML kural paketi ekle
+
+Tarama seçenekleri:
+  --only sast,sca,config,dast   Çalışacak modüller (varsayılan: sast,sca,config; --target varsa +dast)
+  --out <klasör>                Rapor klasörü (varsayılan: ./secscan-report)
+  --format html,md,json         Rapor formatları (varsayılan: html,md)
+  --rules <klasör>              Ek kural klasörü (birden çok kez verilebilir)
+  --exclude <glob>              Hariç tutulacak yollar (örn. **/Tests/**)
+  --min-severity <seviye>       info|low|medium|high|critical altını raporlama
+  --fail-on <seviye>            Bu seviyede bulgu varsa çıkış kodu 1 (CI için)
+  --offline                     İnternete çıkma, yalnızca önbellek ve yerel kurallar
+  -v, --verbose                 Ayrıntılı log
+
+DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
+  --target <url>                Çalışan API'nin taban adresi (örn. https://localhost:5001/)
+  --openapi <url|dosya>         Swagger/OpenAPI JSON (endpoint keşfi için)
+  --token <jwt>                 Yetkili testler ve JWT manipülasyon testleri için Bearer token
+  --unsafe                      GET dışı metotlarla (POST/PUT/DELETE) yetki testi yap
+  --active                      Enjeksiyon payload'ları gönder (SQLi, XSS, path traversal ...)
+  --delay <ms>                  İstekler arası bekleme (varsayılan 50)
+  --insecure                    TLS sertifika doğrulamasını kapat (test ortamı)
+""";
+
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
+
+        try
+        {
+            return args[0] switch
+            {
+                "scan" => await ScanAsync(ParseOptions(args.Skip(1).ToArray(), requireSource: true)),
+                "dast" => await ScanAsync(ParseDast(args.Skip(1).ToArray())),
+                "update" => await UpdateAsync(),
+                "rules" when args.Length > 1 && args[1] == "list" => ListRules(ParseOptions(args.Skip(2).ToArray(), requireSource: false)),
+                "rules" when args.Length > 2 && args[1] == "add" => await AddRulesAsync(args[2]),
+                _ => Fail("Bilinmeyen komut. 'secscan --help' ile kullanımı görün.")
+            };
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(ex.Message);
+        }
+    }
+
+    private static int Fail(string msg)
+    {
+        Console.Error.WriteLine("Hata: " + msg);
+        return 2;
+    }
+
+    private static ScanOptions ParseDast(string[] args)
+    {
+        var o = ParseOptions(args, requireSource: false);
+        if (o.Target is null) throw new ArgumentException("--target gerekli.");
+        o.Sast = o.Sca = o.Config = false;
+        o.Dast = true;
+        return o;
+    }
+
+    internal static ScanOptions ParseOptions(string[] args, bool requireSource)
+    {
+        var o = new ScanOptions();
+        string? only = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} için değer eksik.");
+            switch (args[i])
+            {
+                case "--only": only = Next(); break;
+                case "--out": o.OutputDir = Next(); break;
+                case "--format": o.Formats = Next().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase); break;
+                case "--rules": o.ExtraRuleDirs.Add(Next()); break;
+                case "--exclude": o.Excludes.Add(Next()); break;
+                case "--min-severity": o.MinSeverity = SeverityParser.Parse(Next(), Severity.Info); break;
+                case "--fail-on": o.FailOn = SeverityParser.Parse(Next(), Severity.High); break;
+                case "--offline": o.Offline = true; break;
+                case "-v" or "--verbose": o.Verbose = true; break;
+                case "--target": o.Target = Next(); break;
+                case "--src": o.SourcePath = Next(); break;
+                case "--openapi": o.OpenApi = Next(); break;
+                case "--token": o.Token = Next(); break;
+                case "--unsafe": o.DastUnsafe = true; break;
+                case "--active": o.DastActive = true; break;
+                case "--delay": o.DastDelayMs = int.Parse(Next()); break;
+                case "--insecure": o.DastInsecureTls = true; break;
+                default:
+                    if (args[i].StartsWith('-')) throw new ArgumentException($"Bilinmeyen seçenek: {args[i]}");
+                    o.SourcePath = args[i];
+                    break;
+            }
+        }
+
+        if (requireSource && o.SourcePath is null) throw new ArgumentException("Taranacak kaynak klasörü belirtin.");
+        if (o.SourcePath is not null && !Directory.Exists(o.SourcePath) && !File.Exists(o.SourcePath))
+            throw new ArgumentException($"Kaynak bulunamadı: {o.SourcePath}");
+
+        o.Dast = o.Target is not null;
+        if (only is not null)
+        {
+            var set = only.Split(',', StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            o.Sast = set.Contains("sast");
+            o.Sca = set.Contains("sca");
+            o.Config = set.Contains("config");
+            o.Dast = set.Contains("dast");
+            if (o.Dast && o.Target is null) throw new ArgumentException("dast modülü için --target gerekli.");
+        }
+        Log.Verbose = o.Verbose;
+        return o;
+    }
+
+    private static RuleSet LoadRules(ScanOptions o) => ScanRunner.LoadRules(o);
+
+    private static async Task<int> ScanAsync(ScanOptions o)
+    {
+        var result = await ScanRunner.RunAsync(o);
+        PrintSummary(result);
+        foreach (var path in Reporter.Write(result, o.OutputDir, o.Formats))
+            Log.Info($"Rapor: {path}");
+
+        if (o.FailOn is { } failOn && result.Findings.Any(f => f.Severity >= failOn)) return 1;
+        return 0;
+    }
+
+    private static void PrintSummary(ScanResult r)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"Toplam {r.Findings.Count} bulgu ({r.Duration.TotalSeconds:0.0} sn):");
+        foreach (var s in Enum.GetValues<Severity>().Reverse())
+        {
+            var c = r.Count(s);
+            var old = Console.ForegroundColor;
+            Console.ForegroundColor = s switch
+            {
+                Severity.Critical => ConsoleColor.Red, Severity.High => ConsoleColor.DarkYellow, Severity.Medium => ConsoleColor.Yellow,
+                Severity.Low => ConsoleColor.Cyan, _ => ConsoleColor.Gray
+            };
+            Console.WriteLine($"  {s,-9} {c}");
+            Console.ForegroundColor = old;
+        }
+        foreach (var f in r.Ordered.Where(f => f.Severity >= Severity.High).Take(25))
+            Console.WriteLine($"  [{f.Severity}] {f.RuleId} {f.Title} -> {f.Location}");
+        Console.WriteLine();
+    }
+
+    public static async Task<int> UpdateAsync()
+    {
+        using var intel = new ThreatIntel(offline: false);
+        Log.Info("CISA KEV kataloğu indiriliyor…");
+        var kev = await intel.GetKevAsync(forceRefresh: true);
+        Log.Info($"  {kev.Count} aktif istismar edilen zafiyet kaydı.");
+
+        var osvDir = Path.Combine(ThreatIntel.CacheDir, "osv");
+        if (Directory.Exists(osvDir))
+        {
+            var removed = 0;
+            foreach (var f in Directory.GetFiles(osvDir, "q-*.json")) { File.Delete(f); removed++; }
+            Log.Info($"  OSV sorgu önbelleği temizlendi ({removed} kayıt); sonraki taramada güncel veriler çekilecek.");
+        }
+
+        var rules = RuleLoader.Load(RuleLoader.DefaultDirs(Array.Empty<string>()));
+        var sources = rules.RemoteRulePacks.ToList();
+        var sourcesFile = Path.Combine(RuleLoader.UserDir, "sources.txt");
+        if (File.Exists(sourcesFile)) sources.AddRange(File.ReadAllLines(sourcesFile).Where(l => l.StartsWith("http")));
+
+        using var http = new HttpClient();
+        foreach (var url in sources.Distinct())
+        {
+            try
+            {
+                var text = await http.GetStringAsync(url);
+                var target = Path.Combine(RuleLoader.UserDir, "remote", SafeName(url));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await File.WriteAllTextAsync(target, text);
+                Log.Info($"  Kural paketi güncellendi: {url}");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Kural paketi indirilemedi {url}: {ex.GetBaseException().Message}");
+            }
+        }
+        Log.Info("Güncelleme tamamlandı.");
+        return 0;
+    }
+
+    private static async Task<int> AddRulesAsync(string source)
+    {
+        Directory.CreateDirectory(RuleLoader.UserDir);
+        if (source.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            using var http = new HttpClient();
+            var text = await http.GetStringAsync(source);
+            var target = Path.Combine(RuleLoader.UserDir, "remote", SafeName(source));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await File.WriteAllTextAsync(target, text);
+            await File.AppendAllLinesAsync(Path.Combine(RuleLoader.UserDir, "sources.txt"), new[] { source });
+            Log.Info($"Eklendi: {target} ('secscan update' ile güncel tutulur)");
+        }
+        else
+        {
+            if (!File.Exists(source)) return Fail($"Dosya bulunamadı: {source}");
+            var target = Path.Combine(RuleLoader.UserDir, Path.GetFileName(source));
+            File.Copy(source, target, overwrite: true);
+            Log.Info($"Eklendi: {target}");
+        }
+
+        var check = RuleLoader.Load(new[] { RuleLoader.UserDir });
+        Log.Info($"Kullanıcı kuralları: {check.Rules.Count} desen, {check.Sinks.Count} sink, {check.Dast.Count} DAST, {check.Packages.Count} paket kuralı.");
+        return 0;
+    }
+
+    private static string SafeName(string url) =>
+        string.Concat(new Uri(url).AbsolutePath.Trim('/').Replace('/', '_').Split(Path.GetInvalidFileNameChars())) is { Length: > 0 } n
+            ? (n.EndsWith(".yaml") || n.EndsWith(".yml") ? n : n + ".yaml")
+            : "remote.yaml";
+
+    private static int ListRules(ScanOptions o)
+    {
+        var rules = LoadRules(o);
+        Console.WriteLine("Kural dosyaları:");
+        foreach (var f in rules.LoadedFiles) Console.WriteLine("  " + f);
+        Console.WriteLine();
+        Console.WriteLine("Yerleşik Roslyn analizörleri: CS-AUTH-001/002/003, CS-SQLI-001, CS-UPLOAD-001/002/003");
+        foreach (var r in rules.Rules.OrderBy(r => r.Id)) Console.WriteLine($"  {r.Id,-24} {r.SeverityValue,-8} {r.Category,-6} {r.Title}");
+        foreach (var s in rules.Sinks.OrderBy(r => r.Id)) Console.WriteLine($"  {s.Id,-24} {s.SeverityValue,-8} TAINT  {s.Title} [{s.Kind}]");
+        foreach (var d in rules.Dast.OrderBy(r => r.Id)) Console.WriteLine($"  {d.Id,-24} {d.SeverityValue,-8} DAST   {d.Title}");
+        Console.WriteLine($"  + {rules.Packages.Count} EOL paket kuralı, {rules.Frameworks.Count} EOL framework kuralı, {rules.SensitivePaths.Count} hassas yol");
+        return 0;
+    }
+}

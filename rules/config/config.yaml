@@ -1,0 +1,121 @@
+# Konfigürasyon kontrolleri (appsettings*.json, web.config, Dockerfile, .env ...)
+rules:
+  - id: CFG-SECRET-001
+    title: Konfigürasyonda düz metin parola (connection string)
+    category: CONFIG
+    severity: high
+    confidence: high
+    cwe: CWE-256
+    owasp: A07:2021 Identification and Authentication Failures
+    mask: true
+    files: ['**/appsettings*.json', '**/web*.config', '**/app.config', '**/*.env', '**/.env*', '**/docker-compose*.yml', '**/*.yaml']
+    exclude-files: ['**/.secscan/**', '**/rules/**']
+    patterns: ['(?i)(Password|Pwd)\s*=\s*[^;"''\s]{3,}']
+    not-patterns: ['(?i)(Password|Pwd)\s*=\s*(\$\{|#\{|\{\{|%|<|\*\*\*|changeme|xxx|;)']
+    message: Veritabanı parolası kaynak kontrolündeki konfigürasyon dosyasında düz metin olarak duruyor.
+    remediation: Parolayı ortam değişkeni / Key Vault / user-secrets'a taşıyın, repo geçmişinden temizleyip parolayı değiştirin.
+
+  - id: CFG-SECRET-002
+    title: Konfigürasyonda gizli anahtar
+    category: CONFIG
+    severity: high
+    confidence: medium
+    cwe: CWE-798
+    owasp: A07:2021 Identification and Authentication Failures
+    mask: true
+    files: ['**/appsettings*.json', '**/*.env', '**/.env*']
+    patterns: ['(?i)"[\w\.]*(secret|apikey|api_key|privatekey|signingkey|jwtkey|clientsecret|accesskey|token|password|pwd|dsn)[\w\.]*"\s*:\s*"[^"]{6,}"']
+    not-patterns: ['(?i):\s*"(\$\{|#\{|\{\{|<|\*\*\*|changeme|xxx|your)', '(?i)"(TokenUrl|TokenEndpoint|PasswordPolicy|\w*Expir\w*|\w*Lifetime\w*|\w*Url)"']
+    message: Gizli anahtar/parola/token konfigürasyon dosyasında düz metin.
+    remediation: Secret'ları Key Vault / ortam değişkenlerine taşıyın ve anahtarları yenileyin.
+
+  - id: CFG-SQL-TLS-001
+    title: Veritabanı bağlantısında TLS doğrulaması kapalı
+    category: CONFIG
+    severity: low
+    cwe: CWE-295
+    owasp: A02:2021 Cryptographic Failures
+    files: ['**/appsettings*.json', '**/*.config']
+    patterns: ['(?i)TrustServerCertificate\s*=\s*(true|yes)', '(?i)Encrypt\s*=\s*(false|no)']
+    message: SQL bağlantısı sertifika doğrulamasız veya şifresiz; ağda dinlenebilir/MITM yapılabilir.
+    remediation: Encrypt=True; TrustServerCertificate=False ve geçerli sertifika kullanın.
+
+  - id: CFG-HOSTS-001
+    title: AllowedHosts '*'
+    category: CONFIG
+    severity: info
+    cwe: CWE-644
+    owasp: A05:2021 Security Misconfiguration
+    files: ['**/appsettings.Production.json', '**/appsettings.json']
+    patterns: ['"AllowedHosts"\s*:\s*"\*"']
+    message: Host header filtrelemesi kapalı; host header injection (parola sıfırlama linki zehirleme vb.) mümkün olabilir.
+    remediation: Üretimde AllowedHosts'a gerçek alan adlarını yazın.
+
+  - id: CFG-LOG-001
+    title: Üretimde ayrıntılı loglama
+    category: CONFIG
+    severity: low
+    cwe: CWE-532
+    owasp: A09:2021 Security Logging and Monitoring Failures
+    files: ['**/appsettings.Production.json']
+    patterns: ['"(Default|MinimumLevel|Microsoft)"\s*:\s*"(Debug|Trace|Verbose)"']
+    message: Üretimde debug log hassas veri ve performans sorunlarına yol açabilir.
+    remediation: Information veya Warning seviyesini kullanın.
+
+  - id: CFG-ERR-001
+    title: Ayrıntılı hata gösterimi açık
+    category: CONFIG
+    severity: medium
+    cwe: CWE-209
+    owasp: A05:2021 Security Misconfiguration
+    files: ['**/appsettings.Production.json', '**/web.config', '**/appsettings.json']
+    patterns: ['"DetailedErrors"\s*:\s*true', '(?i)customErrors\s+mode\s*=\s*"Off"', '(?i)<compilation[^>]+debug\s*=\s*"true"', '"IncludeExceptionDetails"\s*:\s*true', 'ASPNETCORE_DETAILEDERRORS']
+    message: Hata ayrıntıları kullanıcıya gösterilebilir.
+    remediation: Üretimde ayrıntılı hataları kapatın.
+
+  - id: CFG-ENV-001
+    title: Üretim ortamı Development olarak ayarlı
+    category: CONFIG
+    severity: medium
+    cwe: CWE-489
+    owasp: A05:2021 Security Misconfiguration
+    files: ['**/web.config', '**/Dockerfile', '**/docker-compose*.yml', '**/*.env']
+    patterns: ['ASPNETCORE_ENVIRONMENT["\s=:]+(value=")?Development']
+    message: Development ortamı developer exception page, swagger gibi özellikleri açabilir.
+    remediation: Üretimde ASPNETCORE_ENVIRONMENT=Production kullanın.
+
+  - id: CFG-HTTP-001
+    title: Üretim yapılandırmasında şifresiz HTTP adres
+    category: CONFIG
+    severity: low
+    confidence: low
+    cwe: CWE-319
+    owasp: A02:2021 Cryptographic Failures
+    files: ['**/appsettings.Production.json']
+    patterns: ['"(\w*Url|\w*Uri|\w*Domain|\w*Server\w*|\w*Endpoint)"\s*:\s*"http://(?!localhost|127\.0\.0\.1)']
+    message: Sunucular arası trafik (kimlik bilgileri dahil) şifresiz iletilebilir.
+    remediation: https kullanın.
+
+  - id: CFG-DOCKER-001
+    title: Container root olarak çalışıyor
+    category: CONFIG
+    severity: low
+    confidence: low
+    cwe: CWE-250
+    owasp: A05:2021 Security Misconfiguration
+    files: ['**/Dockerfile', '**/*.dockerfile']
+    patterns: ['^\s*FROM\s']
+    file-must-not-contain: ['(?m)^\s*USER\s+(?!root)']
+    message: Dockerfile'da USER tanımlı değil; uygulama container içinde root çalışır.
+    remediation: Yetkisiz bir kullanıcı oluşturup USER app ile geçin (.NET 8+ imajlarında USER $APP_UID).
+
+  - id: CFG-NUGET-001
+    title: NuGet kaynağı şifresiz HTTP'ye izin veriyor
+    category: CONFIG
+    severity: medium
+    cwe: CWE-494
+    owasp: A08:2021 Software and Data Integrity Failures
+    files: ['**/nuget.config', '**/NuGet.Config']
+    patterns: ['allowInsecureConnections\s*=\s*"true"', 'value\s*=\s*"http://']
+    message: Paketler şifresiz bağlantıdan indirilebilir; araya giren saldırgan zararlı paket enjekte edebilir (supply chain).
+    remediation: Paket kaynağını https ile kullanın, allowInsecureConnections'ı kaldırın, package source mapping ve imza doğrulaması açın.

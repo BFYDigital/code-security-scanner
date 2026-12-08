@@ -1,0 +1,280 @@
+# Regex tabanlı SAST kuralları. Her kural satır satır uygulanır (multiline: true ile tüm dosyaya).
+# Alanlar: id, title, severity (critical|high|medium|low|info), confidence, category (SAST|CONFIG),
+#          files / exclude-files (glob), patterns (herhangi biri eşleşirse), not-patterns (satır bunlardan
+#          birine uyuyorsa atlanır), file-must-contain / file-must-not-contain, message, remediation,
+#          cwe, owasp, references, mask (snippet içindeki gizli değerleri maskele), disabled.
+# Aynı id ile yeni bir dosyada tanım yaparak yerleşik kuralı ezebilir veya disabled: true ile kapatabilirsiniz.
+
+rules:
+  # ---------------------------------------------------------------- Kimlik doğrulama / JWT
+  - id: CS-JWT-001
+    title: JWT doğrulama parametresi kapatılmış
+    severity: high
+    confidence: high
+    cwe: CWE-347
+    owasp: A07:2021 Identification and Authentication Failures
+    patterns:
+      - '\b(ValidateIssuerSigningKey|RequireSignedTokens|ValidateLifetime|RequireExpirationTime)\s*=\s*false'
+    message: Token imzası veya süresi doğrulanmıyor; sahte/süresi dolmuş token kabul edilebilir.
+    remediation: ValidateIssuerSigningKey, RequireSignedTokens, ValidateLifetime değerlerini true yapın.
+
+  - id: CS-JWT-002
+    title: JWT issuer/audience doğrulaması kapalı
+    severity: medium
+    confidence: high
+    cwe: CWE-287
+    owasp: A07:2021 Identification and Authentication Failures
+    patterns:
+      - '\b(ValidateIssuer|ValidateAudience)\s*=\s*false'
+    message: Başka bir sistem için üretilmiş token'lar bu API'de kabul edilebilir.
+    remediation: ValidIssuer/ValidAudience tanımlayıp doğrulamayı açın.
+
+  - id: CS-JWT-003
+    title: JWT doğrulanmadan okunuyor (ReadJwtToken)
+    severity: low
+    confidence: medium
+    cwe: CWE-345
+    owasp: A07:2021 Identification and Authentication Failures
+    patterns:
+      - '\.ReadJwtToken\(|\.ReadToken\('
+    message: ReadJwtToken imzayı doğrulamaz. Bu değer yetki kararında kullanılıyorsa ve endpoint [Authorize] değilse sahte token ile kimlik taklidi yapılabilir.
+    remediation: Kimliği HttpContext.User claim'lerinden alın (doğrulanmış principal).
+
+  - id: CS-AUTH-HTTPS-001
+    title: RequireHttpsMetadata kapalı
+    severity: low
+    cwe: CWE-319
+    owasp: A02:2021 Cryptographic Failures
+    patterns: ['RequireHttpsMetadata\s*=\s*false']
+    not-patterns: ['IsDevelopment']
+    message: Kimlik sağlayıcı metadata'sı HTTP üzerinden alınabilir.
+    remediation: Üretimde RequireHttpsMetadata = true kullanın.
+
+  - id: CS-HARDCODED-KEY-001
+    title: Koda gömülü gizli anahtar / parola
+    severity: high
+    confidence: medium
+    cwe: CWE-798
+    owasp: A07:2021 Identification and Authentication Failures
+    mask: true
+    patterns:
+      - '(?i)\b(password|passwd|pwd|secret|secretkey|apikey|api_key|clientsecret|privatekey|signingkey|jwtkey)\b\s*=\s*"[^"\s]{6,}"'
+      - 'new\s+SymmetricSecurityKey\(\s*Encoding\.\w+\.GetBytes\(\s*"'
+      - '(?i)(Password|Pwd)\s*=\s*[^;"]{3,};'
+    not-patterns: ['(?i)(example|sample|placeholder|changeme|your_|\{0\}|\*\*\*|xxx)', '^\s*//']
+    message: Gizli bilgi kaynak kodda sabit; repo erişimi olan herkes görebilir, rotasyon zorlaşır.
+    remediation: Secret'ları ortam değişkeni, Azure Key Vault / HashiCorp Vault veya user-secrets ile yönetin.
+
+  # ---------------------------------------------------------------- CORS
+  - id: CS-CORS-001
+    title: CORS - her origin'e izin + credentials
+    severity: high
+    confidence: medium
+    cwe: CWE-942
+    owasp: A05:2021 Security Misconfiguration
+    patterns:
+      - 'SetIsOriginAllowed\(\s*\w+\s*=>\s*true\s*\)'
+      - 'SetIsOriginAllowed\(\s*_\s*=>\s*true\s*\)'
+    file-must-contain: ['AllowCredentials\(\)']
+    message: Tüm origin'ler kimlik bilgileriyle (cookie/Authorization) istek atabilir; kötü niyetli site kullanıcının oturumuyla API çağırabilir.
+    remediation: WithOrigins(...) ile sabit whitelist kullanın.
+
+  - id: CS-CORS-002
+    title: CORS - AllowAnyOrigin
+    severity: medium
+    cwe: CWE-942
+    owasp: A05:2021 Security Misconfiguration
+    patterns: ['\.AllowAnyOrigin\(\)']
+    message: API her origin'den çağrılabilir.
+    remediation: Bilinen frontend origin'lerini WithOrigins ile tanımlayın.
+
+  # ---------------------------------------------------------------- Kripto
+  - id: CS-CRYPTO-001
+    title: Zayıf hash algoritması (MD5/SHA1)
+    severity: medium
+    cwe: CWE-327
+    owasp: A02:2021 Cryptographic Failures
+    patterns: ['\b(MD5|SHA1)(CryptoServiceProvider|Managed)?\.(Create|HashData)\(', 'new\s+(MD5|SHA1)(CryptoServiceProvider|Managed)\(']
+    message: MD5/SHA1 çakışma saldırılarına açıktır; parola veya imza için kullanılmamalı.
+    remediation: SHA-256+ kullanın; parolalar için PBKDF2/bcrypt/Argon2 (ASP.NET Identity PasswordHasher).
+
+  - id: CS-CRYPTO-002
+    title: Zayıf şifreleme (DES/3DES/RC2/ECB)
+    severity: high
+    cwe: CWE-327
+    owasp: A02:2021 Cryptographic Failures
+    patterns: ['\b(DES|TripleDES|RC2)\.Create\(', 'new\s+(DES|TripleDES|RC2)CryptoServiceProvider', 'CipherMode\.ECB']
+    message: Kırılabilir veya desen sızdıran şifreleme kullanılıyor.
+    remediation: AES-GCM (AesGcm) kullanın.
+
+  - id: CS-CRYPTO-003
+    title: Güvenlik amaçlı tahmin edilebilir rastgele sayı
+    severity: low
+    confidence: low
+    cwe: CWE-338
+    owasp: A02:2021 Cryptographic Failures
+    patterns: ['new\s+Random\(']
+    file-must-contain: ['(?i)(token|password|otp|secret|salt|reset|verification)']
+    message: System.Random kriptografik olarak güvenli değildir.
+    remediation: RandomNumberGenerator.GetBytes / GetInt32 kullanın.
+
+  - id: CS-TLS-001
+    title: TLS sertifika doğrulaması devre dışı
+    severity: high
+    cwe: CWE-295
+    owasp: A02:2021 Cryptographic Failures
+    patterns:
+      - 'ServerCertificateCustomValidationCallback\s*=\s*\(?[^;]*=>\s*true'
+      - 'ServerCertificateValidationCallback\s*[+]?=\s*\(?[^;]*=>\s*true'
+      - 'DangerousAcceptAnyServerCertificateValidator'
+    message: Tüm sertifikalar kabul ediliyor; ortadaki adam (MITM) saldırısı ile trafik okunabilir/değiştirilebilir.
+    remediation: Doğrulamayı kapatmayın; iç CA kullanılıyorsa sertifikayı güven deposuna ekleyin veya pinning yapın.
+
+  # ---------------------------------------------------------------- Deserialization / XML
+  - id: CS-DESER-002
+    title: Tehlikeli serializer kullanımı
+    severity: high
+    cwe: CWE-502
+    owasp: A08:2021 Software and Data Integrity Failures
+    patterns: ['new\s+(BinaryFormatter|NetDataContractSerializer|SoapFormatter|LosFormatter|ObjectStateFormatter)\(']
+    message: Bu formatter'lar güvenilmeyen veriyle uzaktan kod çalıştırmaya izin verir.
+    remediation: System.Text.Json kullanın.
+
+  - id: CS-DESER-003
+    title: Newtonsoft TypeNameHandling güvensiz
+    severity: high
+    cwe: CWE-502
+    owasp: A08:2021 Software and Data Integrity Failures
+    patterns: ['TypeNameHandling\s*=\s*TypeNameHandling\.(All|Auto|Objects|Arrays)']
+    message: JSON içindeki $type ile keyfi tip örneklenebilir (gadget zinciri ile RCE).
+    remediation: TypeNameHandling.None kullanın veya SerializationBinder ile tip whitelist'i tanımlayın.
+
+  - id: CS-XXE-002
+    title: XML DTD işleme açık
+    severity: medium
+    cwe: CWE-611
+    owasp: A05:2021 Security Misconfiguration
+    patterns: ['DtdProcessing\s*=\s*DtdProcessing\.Parse', 'XmlResolver\s*=\s*new\s+XmlUrlResolver']
+    message: Harici varlık (XXE) ile dosya okuma/SSRF mümkün.
+    remediation: DtdProcessing.Prohibit ve XmlResolver = null kullanın.
+
+  # ---------------------------------------------------------------- Dosya / Zip
+  - id: CS-ZIPSLIP-001
+    title: Zip Slip - arşiv çıkarılırken yol kontrolü
+    severity: medium
+    confidence: low
+    cwe: CWE-22
+    owasp: A01:2021 Broken Access Control
+    patterns: ['\.ExtractToDirectory\(', '\.ExtractToFile\(', '\.ExtractAll\(', '\bentry\.Extract\(', '\.Extract\(\s*\w+\s*,\s*ExtractExistingFileAction']
+    file-must-not-contain: ['GetFullPath\([^)]*\)[^;]*StartsWith']
+    message: Arşiv girdisindeki '../' ile hedef klasör dışına dosya yazılabilir (özellikle DotNetZip/Ionic.Zip eski sürümleri).
+    remediation: Her girdi için Path.GetFullPath(Path.Combine(dest, entry.FullName)) sonucunun dest ile başladığını doğrulayın.
+
+  - id: CS-UPLOAD-004
+    title: Upload whitelist'inde tehlikeli uzantı
+    severity: medium
+    confidence: medium
+    cwe: CWE-434
+    owasp: A04:2021 Insecure Design
+    multiline: true
+    patterns:
+      - '(?i)Allowed\w*(Extension|Ext|Type|File)s?\b[^;]{0,800}?"\.(svg|html?|xhtml|xml|js|mjs|aspx?|ashx|asmx|cshtml|config|exe|dll|bat|cmd|ps1|sh|php|jsp)"'
+    message: Upload whitelist'i script/HTML çalıştırabilen bir uzantı içeriyor (örn. .svg/.html/.xml içine gömülü JavaScript ile stored XSS; aynı origin'den servis edilirse oturum çalınabilir).
+    remediation: "Bu uzantıları whitelist'ten çıkarın veya dosyaları ayrı bir (cookie'siz) domainden 'Content-Disposition: attachment' ve 'X-Content-Type-Options: nosniff' ile servis edin; SVG'leri sanitize edin."
+
+  - id: CS-UPLOAD-SIZE-001
+    title: İstek boyut sınırı kaldırılmış
+    severity: low
+    cwe: CWE-400
+    owasp: A04:2021 Insecure Design
+    patterns: ['\[DisableRequestSizeLimit\]', 'DisableRequestSizeLimit\]', '\bDisableRequestSizeLimit\b']
+    message: Sınırsız istek gövdesi disk/bellek tüketimi ile servis dışı bırakmaya (DoS) yol açabilir.
+    remediation: '[RequestSizeLimit(50_000_000)] gibi makul bir sınır koyun.'
+
+  # ---------------------------------------------------------------- Hata / bilgi ifşası
+  - id: CS-ERR-001
+    title: Exception detayı istemciye dönüyor
+    severity: low
+    confidence: low
+    cwe: CWE-209
+    owasp: A05:2021 Security Misconfiguration
+    patterns: ['(error|message|Message)\s*=\s*[^;]*\b(ex|e|exception)\.(Message|StackTrace|ToString\(\))', '(error|message)\s*[+]=\s*[^;]*\bex\.(Message|StackTrace)', 'GetBaseException\(\)\.Message']
+    message: İç hata mesajları (SQL, dosya yolu, sunucu adresi) saldırgana bilgi sızdırabilir.
+    remediation: İstemciye genel mesaj + korelasyon id dönün; ayrıntıyı yalnızca loglayın.
+
+  - id: CS-ERR-002
+    title: Developer exception page koşulsuz açık
+    severity: medium
+    cwe: CWE-489
+    owasp: A05:2021 Security Misconfiguration
+    patterns: ['UseDeveloperExceptionPage\(\)']
+    file-must-not-contain: ['IsDevelopment\(\)']
+    message: Üretimde stack trace ve kaynak kod parçaları gösterilebilir.
+    remediation: Yalnızca env.IsDevelopment() altında kullanın.
+
+  - id: CS-SWAGGER-001
+    title: Swagger UI koşulsuz yayında
+    severity: low
+    confidence: low
+    cwe: CWE-200
+    owasp: A05:2021 Security Misconfiguration
+    patterns: ['\bUseSwaggerUI\(']
+    file-must-not-contain: ['IsDevelopment\(\)|IsStaging\(\)|IsProduction\(\)']
+    message: API şeması üretimde herkese açık olabilir; saldırı yüzeyini haritalamayı kolaylaştırır.
+    remediation: Swagger'ı yalnızca geliştirme/test ortamında açın veya yetkilendirme arkasına alın.
+
+  - id: CS-LOG-001
+    title: Hassas veri loglanıyor
+    severity: low
+    confidence: low
+    cwe: CWE-532
+    owasp: A09:2021 Security Logging and Monitoring Failures
+    patterns: ['(?i)\.Log(Information|Debug|Warning|Error|Critical|Trace)?\([^;]*\b(password|parola|sifre|şifre|token|secret)\b']
+    not-patterns: ['(?i)(invalid|wrong|hatalı|expired|missing) (password|token)']
+    message: Parola/token gibi değerler log dosyalarına yazılabilir.
+    remediation: Hassas alanları loglamayın veya maskeleyin.
+
+  - id: CS-CSRF-001
+    title: Anti-forgery doğrulaması kapatılmış
+    severity: low
+    cwe: CWE-352
+    owasp: A01:2021 Broken Access Control
+    patterns: ['\[IgnoreAntiforgeryToken']
+    message: Cookie tabanlı kimlik doğrulamada CSRF'e açık olabilir.
+    remediation: Cookie auth kullanılıyorsa anti-forgery doğrulamasını açık tutun.
+
+  # ---------------------------------------------------------------- JavaScript / TypeScript
+  - id: JS-XSS-001
+    title: DOM XSS - innerHTML / dangerouslySetInnerHTML
+    severity: medium
+    confidence: low
+    cwe: CWE-79
+    owasp: A03:2021 Injection
+    files: ['**/*.js', '**/*.ts', '**/*.tsx', '**/*.jsx', '**/*.vue']
+    exclude-files: ['**/*.min.js', '**/dist/**', '**/build/**']
+    patterns: ['\.innerHTML\s*=(?!\s*["''`]\s*["''`]?;)', 'dangerouslySetInnerHTML', 'v-html\s*=', '\.outerHTML\s*=', 'document\.write\(']
+    message: HTML olarak eklenen veri kullanıcı kontrolündeyse script çalıştırılabilir.
+    remediation: textContent kullanın veya DOMPurify ile temizleyin.
+
+  - id: JS-EVAL-001
+    title: eval / new Function kullanımı
+    severity: medium
+    cwe: CWE-95
+    owasp: A03:2021 Injection
+    files: ['**/*.js', '**/*.ts', '**/*.tsx', '**/*.jsx']
+    exclude-files: ['**/*.min.js', '**/dist/**', '**/build/**']
+    patterns: ['\beval\(', 'new\s+Function\(', 'setTimeout\(\s*["''`]']
+    message: Dinamik kod çalıştırma XSS'i kod yürütmeye dönüştürür.
+    remediation: eval kullanmayın; JSON.parse veya sabit fonksiyon haritası kullanın.
+
+  - id: JS-SECRET-001
+    title: Frontend koduna gömülü anahtar
+    severity: medium
+    cwe: CWE-798
+    owasp: A07:2021 Identification and Authentication Failures
+    mask: true
+    files: ['**/*.js', '**/*.ts', '**/*.tsx', '**/*.jsx', '**/*.vue']
+    exclude-files: ['**/*.min.js', '**/dist/**']
+    patterns: ['(?i)(api[_-]?key|secret|client[_-]?secret|password)\s*[:=]\s*["''][^"'']{8,}["'']', 'AKIA[0-9A-Z]{16}', 'sk_live_[0-9a-zA-Z]{20,}', 'AIza[0-9A-Za-z_\-]{35}']
+    message: Tarayıcıya giden kodda gizli anahtar herkes tarafından okunabilir.
+    remediation: Anahtarı backend'de tutun, frontend'e kısa ömürlü token verin.
