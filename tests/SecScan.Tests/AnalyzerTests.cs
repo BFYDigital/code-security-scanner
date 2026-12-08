@@ -2,6 +2,7 @@ using SecScan.Analyzers;
 using SecScan.Analyzers.CSharp;
 using SecScan.Core;
 using SecScan.Rules;
+using System.Text.RegularExpressions;
 using SecScan.Sca;
 
 namespace SecScan.Tests;
@@ -221,4 +222,220 @@ public sealed class AnalyzerTests : IDisposable
     [InlineData("10.0.0", "9.9.9", 1)]
     public void VersionComparer_OrdersSemver(string a, string b, int sign) =>
         Assert.Equal(sign, Math.Sign(VersionComparer.Compare(a, b)));
+
+    // ───────────── SCA ─────────────
+
+    private PackageCollector Collect(params (string Path, string Content)[] files)
+    {
+        foreach (var (path, content) in files)
+        {
+            var full = Path.Combine(_dir, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, content);
+        }
+        var c = new PackageCollector();
+        c.Collect(new SourceFiles(_dir, Array.Empty<string>()));
+        return c;
+    }
+
+    private static Regex Rx(string p) => new(p, RegexOptions.IgnoreCase);
+
+    [Theory]
+    [InlineData("net8.0", true)]
+    [InlineData("net9.0-windows", true)]
+    [InlineData("net6.0", true)]
+    [InlineData("netcoreapp3.1", true)]
+    [InlineData("net10.0", false)]
+    [InlineData("net10.0-windows", false)]
+    [InlineData("netstandard2.0", false)]
+    [InlineData("net461", true)]
+    [InlineData("net46", true)]
+    [InlineData("net452", true)]
+    [InlineData("net472", false)]
+    [InlineData("net48", false)]
+    public void EolFrameworks_AreCurrent(string tfm, bool eolHighOrMedium)
+    {
+        var rules = RuleLoader.Load(new[] { RulesDir() });
+        var hit = rules.Frameworks.FirstOrDefault(f => Rx(f.Pattern).IsMatch(tfm));
+        Assert.Equal(eolHighOrMedium, hit is not null && hit.Severity != "low");
+    }
+
+    [Theory]
+    [InlineData("mcr.microsoft.com/dotnet/aspnet:8.0", "SCA-EOL-IMAGE-DOTNET")]
+    [InlineData("mcr.microsoft.com/dotnet/sdk:9.0.100-alpine", "SCA-EOL-IMAGE-DOTNET")]
+    [InlineData("mcr.microsoft.com/dotnet/core/aspnet:3.1", "SCA-EOL-IMAGE-DOTNET")]
+    [InlineData("mcr.microsoft.com/dotnet/aspnet:10.0", null)]
+    [InlineData("mcr.microsoft.com/dotnet/framework/aspnet:4.6.2", "SCA-EOL-IMAGE-DOTNET-FX")]
+    [InlineData("mcr.microsoft.com/dotnet/framework/aspnet:4.8.1", null)]
+    [InlineData("node:20-alpine", "SCA-EOL-IMAGE-NODE")]
+    [InlineData("node:24", null)]
+    [InlineData("python:3.10-slim", "SCA-EOL-IMAGE-PYTHON")]
+    [InlineData("python:3.12", null)]
+    [InlineData("nginx", "SCA-EOL-IMAGE-LATEST")]
+    [InlineData("nginx:latest", "SCA-EOL-IMAGE-LATEST")]
+    [InlineData("nginx:1.27", null)]
+    public void EolImages_Match(string image, string? expectedId)
+    {
+        var rules = RuleLoader.Load(new[] { RulesDir() });
+        Assert.Equal(expectedId, rules.Images.FirstOrDefault(i => Rx(i.Pattern).IsMatch(image))?.Id);
+    }
+
+    [Fact]
+    public void Dockerfile_SkipsStageReferencesAndArgs()
+    {
+        var c = new PackageCollector();
+        c.ReadDockerfile("""
+            ARG BASE=node:24
+            FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+            FROM ${BASE} AS web
+            FROM --platform=linux/amd64 mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+            COPY --from=build /app .
+            FROM build AS test
+            """, "Dockerfile");
+        Assert.Equal(new[] { "mcr.microsoft.com/dotnet/sdk:8.0", "mcr.microsoft.com/dotnet/aspnet:10.0" }, c.Images.Select(i => i.Image));
+        Assert.Equal(2, c.Images[0].Line);
+    }
+
+    [Fact]
+    public void NuGet_LockFileGivesExactAndTransitiveVersions()
+    {
+        var c = Collect(
+            ("App/App.csproj", """<Project><ItemGroup><PackageReference Include="Newtonsoft.Json" Version="13.*" /><PackageReference Include="Serilog" /></ItemGroup></Project>"""),
+            ("App/packages.lock.json", """
+                {"version":2,"dependencies":{"net10.0":{
+                  "Newtonsoft.Json":{"type":"Direct","requested":"[13.*, )","resolved":"13.0.3"},
+                  "Serilog":{"type":"CentralTransitive","resolved":"4.0.0"},
+                  "System.Text.Json":{"type":"Transitive","resolved":"8.0.0"},
+                  "Other.Project":{"type":"Project"}}}}
+                """));
+        Assert.Contains(c.Packages, p => p is { Name: "Newtonsoft.Json", Version: "13.0.3", Direct: true, Approximate: false });
+        Assert.Contains(c.Packages, p => p is { Name: "Serilog", Version: "4.0.0", Direct: true });
+        Assert.Contains(c.Packages, p => p is { Name: "System.Text.Json", Version: "8.0.0", Direct: false });
+        Assert.DoesNotContain(c.Packages, p => p.Name == "Other.Project");
+        Assert.DoesNotContain(c.Packages, p => p.Version.Contains('*'));
+    }
+
+    [Fact]
+    public void NuGet_PackagesConfig()
+    {
+        var c = Collect(("Legacy/packages.config", """<?xml version="1.0"?><packages><package id="jQuery" version="1.12.4" targetFramework="net461" /></packages>"""));
+        Assert.Contains(c.Packages, p => p is { Ecosystem: "NuGet", Name: "jQuery", Version: "1.12.4" });
+    }
+
+    [Theory]
+    [InlineData("13.0.1", "13.0.1", false)]
+    [InlineData("[13.0.1]", "13.0.1", false)]
+    [InlineData("[1.0,2.0)", "1.0", true)]
+    [InlineData("[1.2.3, )", "1.2.3", true)]
+    [InlineData("8.*", "8.0", true)]
+    [InlineData("8.0.*-*", "8.0.0", true)]
+    public void NuGet_VersionExpressions(string raw, string version, bool approximate) =>
+        Assert.Equal((version, approximate), PackageCollector.NuGetVersion(raw));
+
+    [Theory]
+    [InlineData("1.2.3", "1.2.3", false)]
+    [InlineData("^4.17.15", "4.17.15", true)]
+    [InlineData("~1.2", "1.2.0", true)]
+    [InlineData(">=2.0.0 <3", "2.0.0", true)]
+    [InlineData("3.x", "3.0.0", true)]
+    [InlineData("npm:lodash@^4.17.21", "4.17.21", true)]
+    public void Npm_RangeLowerBound(string spec, string version, bool approximate) =>
+        Assert.Equal((version, approximate), PackageCollector.NpmRangeLowerBound(spec));
+
+    [Theory]
+    [InlineData("latest")]
+    [InlineData("*")]
+    [InlineData("file:../lib")]
+    [InlineData("github:user/repo")]
+    [InlineData("workspace:*")]
+    public void Npm_RangeLowerBound_IgnoresNonRegistry(string spec) =>
+        Assert.Null(PackageCollector.NpmRangeLowerBound(spec));
+
+    [Fact]
+    public void Npm_LockV1_IsReadRecursively()
+    {
+        var c = Collect(
+            ("web/package.json", """{"dependencies":{"express":"^4.0.0"}}"""),
+            ("web/package-lock.json", """{"lockfileVersion":1,"dependencies":{"express":{"version":"4.17.1","dependencies":{"qs":{"version":"6.7.0"}}},"body-parser":{"version":"1.19.0"}}}"""));
+        Assert.Contains(c.Packages, p => p is { Name: "express", Version: "4.17.1", Direct: true });
+        Assert.Contains(c.Packages, p => p is { Name: "qs", Version: "6.7.0", Direct: false });
+        Assert.Contains(c.Packages, p => p is { Name: "body-parser", Direct: false });
+    }
+
+    [Fact]
+    public void Npm_LockV3_NestedIsNotDirect()
+    {
+        var c = Collect(
+            ("web/package.json", """{"dependencies":{"qs":"^6.0.0"}}"""),
+            ("web/package-lock.json", """{"lockfileVersion":3,"packages":{"":{"name":"web"},"node_modules/qs":{"version":"6.11.0"},"node_modules/express/node_modules/qs":{"version":"6.7.0"},"packages/local":{"version":"1.0.0"}}}"""));
+        Assert.Contains(c.Packages, p => p is { Name: "qs", Version: "6.11.0", Direct: true });
+        Assert.Contains(c.Packages, p => p is { Name: "qs", Version: "6.7.0", Direct: false });
+        Assert.DoesNotContain(c.Packages, p => p.Name.Contains("local"));
+    }
+
+    [Fact]
+    public void Yarn_V1AndBerry()
+    {
+        var c = Collect(
+            ("a/package.json", """{"dependencies":{"@babel/core":"^7.0.0"}}"""),
+            ("a/yarn.lock", "# yarn lockfile v1\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\":\n  version \"7.12.3\"\n  resolved \"https://registry.yarnpkg.com/x\"\n\nmy-alias@npm:lodash@^4.17.0:\n  version \"4.17.20\"\n"),
+            ("b/package.json", """{"dependencies":{"lodash":"^4.17.15"}}"""),
+            ("b/yarn.lock", "__metadata:\n  version: 6\n\n\"lodash@npm:^4.17.15\":\n  version: 4.17.21\n  resolution: \"lodash@npm:4.17.21\"\n\n\"b@workspace:.\":\n  version: 0.0.0-use.local\n"));
+        Assert.Contains(c.Packages, p => p is { Name: "@babel/core", Version: "7.12.3", Direct: true });
+        Assert.Contains(c.Packages, p => p is { Name: "lodash", Version: "4.17.20" });
+        Assert.Contains(c.Packages, p => p is { Name: "lodash", Version: "4.17.21", Direct: true });
+        Assert.DoesNotContain(c.Packages, p => p.Version.StartsWith("0.0.0"));
+    }
+
+    [Theory]
+    [InlineData("'5.4'", "/@scope/pkg/1.2.3_react@18.0.0:\n    resolution: {integrity: x}\n  /lodash/4.17.21:\n    resolution: {integrity: x}")]
+    [InlineData("'6.0'", "/@scope/pkg@1.2.3(react@18.0.0):\n    resolution: {integrity: x}\n  /lodash@4.17.21:\n    resolution: {integrity: x}")]
+    [InlineData("'9.0'", "'@scope/pkg@1.2.3':\n    resolution: {integrity: x}\n  lodash@4.17.21:\n    resolution: {integrity: x}")]
+    public void Pnpm_AllLockfileVersions(string version, string packages)
+    {
+        var c = Collect(
+            ("p/package.json", """{"dependencies":{"lodash":"^4.0.0"}}"""),
+            ("p/pnpm-lock.yaml", $"lockfileVersion: {version}\n\npackages:\n\n  {packages}\n"));
+        Assert.Contains(c.Packages, p => p is { Name: "@scope/pkg", Version: "1.2.3", Direct: false });
+        Assert.Contains(c.Packages, p => p is { Name: "lodash", Version: "4.17.21", Direct: true });
+    }
+
+    [Fact]
+    public void Npm_PackageJsonWithoutLock_IsApproximate()
+    {
+        var c = Collect(("x/package.json", """{"dependencies":{"axios":"^1.6.0","pinned":"2.0.0"}}"""));
+        Assert.Contains(c.Packages, p => p is { Name: "axios", Version: "1.6.0", Approximate: true });
+        Assert.Contains(c.Packages, p => p is { Name: "pinned", Version: "2.0.0", Approximate: false });
+    }
+
+    [Fact]
+    public void ClientLibraries_FromLibmanAndWwwroot()
+    {
+        var c = Collect(
+            ("Web/Web.csproj", "<Project />"),
+            ("Web/libman.json", """{"defaultProvider":"cdnjs","libraries":[{"library":"twitter-bootstrap@4.3.1","destination":"wwwroot/lib/bootstrap"},{"provider":"filesystem","library":"C:/x"}]}"""),
+            ("Web/wwwroot/lib/jquery/dist/jquery.min.js", "/*! jQuery v3.4.1 | (c) JS Foundation and other contributors | jquery.org/license */\n" + new string(' ', 300)),
+            ("Web/wwwroot/lib/jquery-ui/jquery-ui.js", "/*! jQuery UI - v1.12.1 - 2016-09-14\n* http://jqueryui.com */\n" + new string(' ', 300)),
+            ("Web/wwwroot/js/site.js", "// site code\n" + new string(' ', 300)));
+        Assert.Contains(c.Packages, p => p is { Ecosystem: "npm", Name: "bootstrap", Version: "4.3.1" });
+        Assert.Contains(c.Packages, p => p is { Name: "jquery", Version: "3.4.1" } && p.Project.EndsWith("jquery.min.js"));
+        Assert.Contains(c.Packages, p => p is { Name: "jquery-ui", Version: "1.12.1" });
+        Assert.Equal(3, c.Packages.Count);
+    }
+
+    [Theory]
+    [InlineData("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N", 7.5)]
+    [InlineData("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N", 9.8)]
+    [InlineData("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:L/SI:L/SA:N", 6.1)]
+    public void CvssV4_ApproximatesV3Equivalent(string vector, double expected) =>
+        Assert.Equal(expected, Cvss.ApproxScoreV4(vector));
+
+    [Fact]
+    public void Severity_UsesV4WhenNoV3()
+    {
+        var vuln = System.Text.Json.Nodes.JsonNode.Parse("""{"severity":[{"type":"CVSS_V4","score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]}""");
+        var (sev, label) = ScaScanner.SeverityOf(vuln);
+        Assert.Equal(Severity.Critical, sev);
+        Assert.Contains("≈9.8", label);
+    }
 }

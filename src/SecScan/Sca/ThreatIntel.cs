@@ -21,6 +21,8 @@ public sealed class ThreatIntel : IDisposable
 
     private readonly HttpClient _http;
     private readonly bool _offline;
+    /// <summary>querybatch yanıtındaki "modified" zamanları; detay önbelleğinin güncelliğini doğrulamak için.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _modified = new(StringComparer.OrdinalIgnoreCase);
 
     public static string CacheDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecScan", "cache");
@@ -48,30 +50,55 @@ public sealed class ThreatIntel : IDisposable
 
         for (var start = 0; start < packages.Count; start += 500)
         {
-            var chunk = packages.Skip(start).Take(500).ToList();
-            var body = new
+            var chunk = Enumerable.Range(start, Math.Min(500, packages.Count - start)).ToList();
+            // OSV, bir sorgu için çok sayıda kayıt olduğunda sonucu sayfalar ve next_page_token döner.
+            var pending = chunk.Select(i => (Index: i, Token: (string?)null)).ToList();
+            var ok = true;
+            for (var round = 0; pending.Count > 0 && round < 50; round++)
             {
-                queries = chunk.Select(p => new { package = new { name = p.Name, ecosystem = p.Ecosystem }, version = p.Version })
-            };
-            try
-            {
-                using var resp = await _http.PostAsJsonAsync(OsvBatch, body);
-                resp.EnsureSuccessStatusCode();
-                var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync());
-                var results = json?["results"]?.AsArray();
-                if (results is null) continue;
-                for (var i = 0; i < results.Count && i < chunk.Count; i++)
+                var queries = new JsonArray();
+                foreach (var (index, token) in pending)
                 {
-                    var ids = results[i]?["vulns"]?.AsArray().Select(v => v?["id"]?.GetValue<string>()).Where(v => v is not null).Select(v => v!).ToList() ?? new();
-                    result[start + i] = ids;
-                    WriteCache(QueryCacheKey(chunk[i]), ids);
+                    var p = packages[index];
+                    var q = new JsonObject
+                    {
+                        ["package"] = new JsonObject { ["name"] = p.Name, ["ecosystem"] = p.Ecosystem },
+                        ["version"] = p.Version
+                    };
+                    if (token is not null) q["page_token"] = token;
+                    queries.Add(q);
+                }
+                try
+                {
+                    using var resp = await _http.PostAsync(OsvBatch,
+                        new StringContent(new JsonObject { ["queries"] = queries }.ToJsonString(), System.Text.Encoding.UTF8, "application/json"));
+                    resp.EnsureSuccessStatusCode();
+                    var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync());
+                    var results = json?["results"]?.AsArray() ?? new JsonArray();
+                    var next = new List<(int Index, string? Token)>();
+                    for (var i = 0; i < results.Count && i < pending.Count; i++)
+                    {
+                        foreach (var v in results[i]?["vulns"]?.AsArray() ?? new JsonArray())
+                        {
+                            if (v?["id"]?.GetValue<string>() is not { } id) continue;
+                            result[pending[i].Index].Add(id);
+                            if (DateTimeOffset.TryParse(v["modified"]?.GetValue<string>(), out var mod)) _modified[id] = mod;
+                        }
+                        if (results[i]?["next_page_token"]?.GetValue<string>() is { Length: > 0 } t) next.Add((pending[i].Index, t));
+                    }
+                    pending = next;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"OSV sorgusu başarısız ({ex.GetBaseException().Message}); önbellek kullanılıyor.");
+                    ok = false;
+                    break;
                 }
             }
-            catch (Exception ex)
+            foreach (var i in chunk)
             {
-                Log.Warn($"OSV sorgusu başarısız ({ex.GetBaseException().Message}); önbellek kullanılıyor.");
-                for (var i = 0; i < chunk.Count; i++)
-                    result[start + i] = ReadCache<List<string>>(QueryCacheKey(chunk[i]), TimeSpan.MaxValue) ?? new();
+                if (ok) WriteCache(QueryCacheKey(packages[i]), result[i]);
+                else result[i] = ReadCache<List<string>>(QueryCacheKey(packages[i]), TimeSpan.MaxValue) ?? new();
             }
         }
         return result;
@@ -80,8 +107,21 @@ public sealed class ThreatIntel : IDisposable
     public async Task<JsonNode?> GetOsvVulnAsync(string id)
     {
         var key = Path.Combine("osv", id + ".json");
-        var cached = ReadCacheRaw(key, _offline ? TimeSpan.MaxValue : TimeSpan.FromDays(3));
-        if (cached is not null) return JsonNode.Parse(cached);
+        var cached = ReadCacheRaw(key, TimeSpan.MaxValue);
+        if (cached is not null)
+        {
+            var node = JsonNode.Parse(cached);
+            if (_offline) return node;
+            // Sorgu yanıtı kaydın son değişiklik zamanını verdiyse önbellek ona göre doğrulanır; yoksa 3 gün geçerli.
+            if (_modified.TryGetValue(id, out var latest))
+            {
+                if (DateTimeOffset.TryParse(node?["modified"]?.GetValue<string>(), out var cachedMod) && cachedMod >= latest) return node;
+            }
+            else if (ReadCacheRaw(key, TimeSpan.FromDays(3)) is not null)
+            {
+                return node;
+            }
+        }
         if (_offline) return null;
         try
         {
@@ -92,7 +132,7 @@ public sealed class ThreatIntel : IDisposable
         catch (Exception ex)
         {
             Log.Debug($"OSV detay alınamadı {id}: {ex.Message}");
-            return null;
+            return cached is null ? null : JsonNode.Parse(cached);
         }
     }
 

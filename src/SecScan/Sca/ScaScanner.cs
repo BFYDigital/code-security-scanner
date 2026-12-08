@@ -25,6 +25,7 @@ public sealed class ScaScanner
 
         findings.AddRange(CheckFrameworks(collector));
         findings.AddRange(CheckEol(collector.Packages));
+        findings.AddRange(CheckImages(collector.Images));
 
         // Query each distinct package/version once, then fan out to every project using it.
         var distinct = collector.Packages
@@ -42,21 +43,28 @@ public sealed class ScaScanner
                 .Where(p => p.Ecosystem == pkg.Ecosystem && p.Name.Equals(pkg.Name, StringComparison.OrdinalIgnoreCase) && p.Version == pkg.Version)
                 .ToList();
             var direct = users.Any(u => u.Direct);
+            var approximate = users.All(u => u.Approximate);
             var projects = string.Join(", ", users.Select(u => u.Project).Distinct());
 
             foreach (var id in ids[i].Distinct())
             {
                 var vuln = await _intel.GetOsvVulnAsync(id);
+                if (vuln?["withdrawn"] is not null) continue; // geri çekilmiş advisory
                 var aliases = vuln?["aliases"]?.AsArray().Select(a => a?.GetValue<string>()).Where(a => a is not null).Select(a => a!).ToList() ?? new();
                 var cves = aliases.Where(a => a.StartsWith("CVE-", StringComparison.OrdinalIgnoreCase)).ToList();
                 if (id.StartsWith("CVE-", StringComparison.OrdinalIgnoreCase)) cves.Add(id);
 
-                var (sev, score) = SeverityOf(vuln);
+                var (sev, scoreText) = SeverityOf(vuln);
                 var fixedIn = FixedVersion(vuln, pkg);
                 var summary = vuln?["summary"]?.GetValue<string>() ?? FirstLine(vuln?["details"]?.GetValue<string>()) ?? id;
                 var tags = new List<string> { id };
                 tags.AddRange(cves);
                 var msg = $"{pkg.Name} {pkg.Version} ({(direct ? "doğrudan" : "geçişli")} bağımlılık) — {summary}";
+                if (approximate)
+                {
+                    tags.Add("approximate-version");
+                    msg += $" Not: kesin sürüm bilinmiyor (lock dosyası yok veya sürüm aralığı/floating); aralığın alt sınırı {pkg.Version} varsayıldı.";
+                }
 
                 var kevHit = cves.Select(c => kev.GetValueOrDefault(c)).FirstOrDefault(k => k is not null);
                 if (kevHit is not null)
@@ -65,7 +73,7 @@ public sealed class ScaScanner
                     tags.Add("CISA-KEV");
                     msg += $" ⚠ CISA KEV: sahada aktif olarak istismar ediliyor (eklenme {kevHit.DateAdded}{(kevHit.Ransomware == "Known" ? ", fidye yazılımı kampanyalarında kullanıldı" : "")}).";
                 }
-                if (score is not null) msg += $" CVSS {score:0.0}.";
+                if (scoreText is not null) msg += $" {scoreText}.";
 
                 var refs = new List<string> { $"https://osv.dev/vulnerability/{id}" };
                 refs.AddRange(vuln?["references"]?.AsArray().Select(r => r?["url"]?.GetValue<string>()).Where(u => u is not null).Take(3).Select(u => u!) ?? Enumerable.Empty<string>());
@@ -75,7 +83,7 @@ public sealed class ScaScanner
                     RuleId = "SCA-VULN",
                     Title = $"Zafiyetli bağımlılık: {pkg.Name} {pkg.Version}",
                     Severity = sev,
-                    Confidence = Confidence.High,
+                    Confidence = approximate ? Confidence.Medium : Confidence.High,
                     Category = "SCA",
                     File = projects,
                     Message = msg,
@@ -165,18 +173,49 @@ public sealed class ScaScanner
         }
     }
 
-    private static (Severity, double?) SeverityOf(JsonNode? vuln)
+    /// <summary>Önem: GHSA'nın kendi derecesi → CVSS v3.x → CVSS v4.0 (yaklaşık) → Medium.</summary>
+    internal static (Severity, string?) SeverityOf(JsonNode? vuln)
     {
-        double? score = null;
+        double? v3 = null, v4 = null;
         foreach (var s in vuln?["severity"]?.AsArray() ?? new JsonArray())
         {
             var vector = s?["score"]?.GetValue<string>();
             if (vector is null) continue;
-            score = Cvss.BaseScoreV3(vector) ?? score;
+            v3 = Cvss.BaseScoreV3(vector) ?? v3;
+            v4 = Cvss.ApproxScoreV4(vector) ?? v4;
         }
+        var score = v3 ?? v4;
+        var label = v3 is not null ? $"CVSS {v3:0.0}" : v4 is not null ? $"CVSS 4.0 ≈{v4:0.0} (v3 karşılığı, yaklaşık)" : null;
         var text = vuln?["database_specific"]?["severity"]?.GetValue<string>();
-        if (text is not null) return (SeverityParser.Parse(text), score);
-        return score is not null ? (Cvss.FromScore(score.Value), score) : (Severity.Medium, null);
+        if (text is not null) return (SeverityParser.Parse(text), label);
+        return score is not null ? (Cvss.FromScore(score.Value), label) : (Severity.Medium, null);
+    }
+
+    private IEnumerable<Finding> CheckImages(List<ImageRef> images)
+    {
+        foreach (var img in images)
+        {
+            foreach (var eol in _rules.Images)
+            {
+                if (!Regex.IsMatch(img.Image, eol.Pattern, RegexOptions.IgnoreCase)) continue;
+                yield return new Finding
+                {
+                    RuleId = string.IsNullOrEmpty(eol.Id) ? "SCA-EOL-IMAGE" : eol.Id,
+                    Title = $"Desteği bitmiş / sabitlenmemiş container imajı: {img.Image}",
+                    Severity = SeverityParser.Parse(eol.Severity),
+                    Confidence = Confidence.High,
+                    Category = "SCA",
+                    File = img.File,
+                    Line = img.Line,
+                    Snippet = "FROM " + img.Image,
+                    Message = eol.Message,
+                    Remediation = eol.Replacement is null ? "Desteklenen bir imaj sürümüne geçin." : $"Önerilen: {eol.Replacement}",
+                    Owasp = "A06:2021 Vulnerable and Outdated Components",
+                    References = eol.References
+                };
+                break;
+            }
+        }
     }
 
     private static string? FixedVersion(JsonNode? vuln, PackageRef pkg)

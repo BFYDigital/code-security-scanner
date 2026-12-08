@@ -29,6 +29,33 @@ public static class Cvss
         }
     }
 
+    /// <summary>
+    /// CVSS v4.0 vektöründen yaklaşık puan. Resmi v4 hesaplaması (makro-vektör tablosu) yerine metrikler v3.1
+    /// karşılıklarına eşlenir: AT:P → AC:H, UI:P/A → UI:R, sonraki sistem etkisi (SC/SI/SA) → S:C ve
+    /// C/I/A = max(Vx, Sx). Yalnızca v3 vektörü olmayan kayıtlarda önem derecesini kestirmek içindir.
+    /// </summary>
+    public static double? ApproxScoreV4(string vector)
+    {
+        if (!vector.StartsWith("CVSS:4", StringComparison.OrdinalIgnoreCase)) return null;
+        var m = vector.Split('/').Skip(1).Select(p => p.Split(':')).Where(p => p.Length == 2)
+            .GroupBy(p => p[0]).ToDictionary(g => g.Key, g => g.First()[1]);
+        try
+        {
+            static int Rank(string v) => v switch { "H" => 2, "L" => 1, _ => 0 };
+            static string Max(string a, string b) => Rank(a) >= Rank(b) ? a : b;
+            var scopeChanged = new[] { "SC", "SI", "SA" }.Any(k => m[k] != "N");
+            var ac = m["AC"] == "H" || m["AT"] == "P" ? "H" : "L";
+            var ui = m["UI"] == "N" ? "N" : "R";
+            var v3 = $"CVSS:3.1/AV:{m["AV"]}/AC:{ac}/PR:{m["PR"]}/UI:{ui}/S:{(scopeChanged ? "C" : "U")}" +
+                     $"/C:{Max(m["VC"], m["SC"])}/I:{Max(m["VI"], m["SI"])}/A:{Max(m["VA"], m["SA"])}";
+            return BaseScoreV3(v3);
+        }
+        catch (KeyNotFoundException)
+        {
+            return null;
+        }
+    }
+
     private static double RoundUp(double d)
     {
         var i = (long)Math.Round(d * 100000);

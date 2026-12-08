@@ -2,13 +2,49 @@
 # Paket adı tam eşleşir; /regex/ biçiminde yazılırsa regex olarak değerlendirilir. below: verilirse yalnızca daha düşük sürümler raporlanır.
 # CVE bilgisi OSV.dev'den canlı çekildiği için burada yalnızca "advisory'si olmayan ama risk taşıyan" paketler tutulur.
 
+# Son gözden geçirme: 2026-12. Kaynak: https://dotnet.microsoft.com/platform/support/policy
+#   .NET 8 (LTS) ve .NET 9 (STS, destek 24 aya uzatıldı) 10 Kasım 2026'da EOL oldu; desteklenen: .NET 10 (LTS, Kasım 2028'e kadar).
+#   .NET Framework 4.5.2 / 4.6 / 4.6.1: Nisan 2022'de EOL. 4.6.2: 12 Ocak 2027'de EOL. 4.7+ / 4.8.x: işletim sistemiyle birlikte destekleniyor.
+# Desenler "-windows", "-android" gibi platform eklerini de kapsar.
 frameworks:
-  - pattern: '^(netcoreapp[123]\.\d|net5\.0|net6\.0|net7\.0|netstandard1\.\d)$'
+  - pattern: '^(netcoreapp[123]\.\d|net[5-9]\.0|netstandard1\.\d)(-.+)?$'
     severity: high
-    message: Hedef framework artık güvenlik güncellemesi almıyor.
-  - pattern: '^net(4[0-5]\d*|[23]\d*)$'
+    message: Hedef framework artık güvenlik güncellemesi almıyor (.NET 9 ve altı 10 Kasım 2026 itibarıyla EOL).
+  - pattern: '^net(1\d|20|35|40|403|45|451|452|46|461)$'
     severity: medium
-    message: Eski .NET Framework sürümü; desteklenen sürüm 4.6.2+ / tercihen modern .NET.
+    message: Desteği bitmiş .NET Framework sürümü; en az 4.8.1'e veya tercihen modern .NET'e (net10.0) geçin.
+  - pattern: '^net462$'
+    severity: low
+    message: .NET Framework 4.6.2 desteği 12 Ocak 2027'de bitiyor; 4.8.1'e veya modern .NET'e geçişi planlayın.
+
+# Dockerfile'daki FROM imajları. pattern, "registry/repo:tag" biçimindeki imaj referansına uygulanır.
+# Son gözden geçirme: 2026-12. Kaynaklar: https://github.com/nodejs/release#release-schedule, https://devguide.python.org/versions/
+images:
+  - id: SCA-EOL-IMAGE-DOTNET
+    pattern: '^mcr\.microsoft\.com/dotnet/(core/)?(aspnet|runtime|runtime-deps|sdk):([1-3]\.\d|[5-9]\.0)(\D|$)'
+    severity: high
+    message: Desteği bitmiş .NET container imajı (.NET 9 ve altı EOL); imaj artık güvenlik yaması almıyor.
+    replacement: mcr.microsoft.com/dotnet/aspnet:10.0 (veya sdk:10.0)
+  - id: SCA-EOL-IMAGE-DOTNET-FX
+    pattern: '^mcr\.microsoft\.com/dotnet/framework/(aspnet|runtime|sdk):4\.[0-6](\.\d)?(\D|$)'
+    severity: medium
+    message: Desteği bitmiş (4.6.1 ve altı) veya Ocak 2027'de bitecek (4.6.2) .NET Framework container imajı.
+    replacement: mcr.microsoft.com/dotnet/framework/aspnet:4.8.1
+  - id: SCA-EOL-IMAGE-NODE
+    pattern: '^(docker\.io/)?(library/)?node:(\d|1\d|2[0135])(\D|$)'
+    severity: high
+    message: Desteği bitmiş Node.js sürümü (20 ve altı ile tek numaralı sürümler EOL).
+    replacement: node:24 (Active LTS) veya node:22 (Maintenance LTS, Nisan 2027'ye kadar)
+  - id: SCA-EOL-IMAGE-PYTHON
+    pattern: '^(docker\.io/)?(library/)?python:(2(\.\d+)?|3\.([0-9]|10))(\D|$)'
+    severity: high
+    message: Desteği bitmiş Python sürümü (3.10 ve altı EOL).
+    replacement: python:3.13 veya üzeri
+  - id: SCA-EOL-IMAGE-LATEST
+    pattern: '^[^:@]+(:latest)?$'
+    severity: low
+    message: İmaj sürümü sabitlenmemiş (etiket yok veya :latest); derlemeler tekrarlanamaz ve beklenmedik sürüm değişiklikleri olur.
+    replacement: Belirli bir sürüm etiketi veya @sha256 digest ile sabitleyin
 
 packages:
   - id: SCA-EOL-IDS4
@@ -41,16 +77,16 @@ packages:
 
   - id: SCA-EOL-ASPNETCORE-LEGACY
     name: '/^Microsoft\.AspNetCore\.(Mvc\.NewtonsoftJson|Owin|Authentication\.\w+|SignalR|Http\w*)$/'
-    below: '6.0.0'
+    below: '10.0.0'
     severity: medium
-    message: ASP.NET Core 3.1/5.0 dönemine ait paket; desteklenmeyen sürüm modern runtime ile birlikte yüklenince yamalanmamış kod içerir.
-    replacement: Projenin hedef framework sürümüyle eşleşen paket sürümü
+    message: Desteği bitmiş ASP.NET Core sürümüne (9.x ve altı, 10 Kasım 2026 itibarıyla EOL) ait paket; yeni açıklar için yama yayınlanmıyor.
+    replacement: Projenin hedef framework sürümüyle eşleşen 10.x paket sürümü
 
   - id: SCA-EOL-MSEXT-LEGACY
     name: '/^Microsoft\.Extensions\.(Http\.Polly|Logging\.\w+|Diagnostics\.HealthChecks)$/'
-    below: '6.0.0'
+    below: '8.0.0'
     severity: low
-    message: Desteklenmeyen Microsoft.Extensions sürümü.
+    message: Desteklenmeyen Microsoft.Extensions sürümü (7.x ve altı). 8.x/9.x de Kasım 2026'da destek dışı kaldı; kütüphane değilseniz 10.x'e yükseltin.
     replacement: Hedef framework ile aynı ana sürüm
 
   - id: SCA-EOL-EFCORE-DESIGN

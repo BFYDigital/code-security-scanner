@@ -5,7 +5,7 @@
 | Modül | Ne yapar | Kaynak |
 |---|---|---|
 | **SAST** | C# kodunu Roslyn ile sözdizimsel olarak analiz eder: endpoint/yetki envanteri, prosedürler arası taint (veri akışı) analizi, SQL string birleştirme, SSRF, path traversal, upload doğrulaması + regex kuralları (JWT, CORS, kripto, deserialization, JS/TS XSS…) | `rules/csharp/*.yaml` + yerleşik analizörler |
-| **SCA** | NuGet (`csproj` + `obj/project.assets.json` ile **geçişli** bağımlılıklar dahil) ve npm (`package-lock.json`) paketlerini **güncel** zafiyet veritabanlarına karşı kontrol eder | [OSV.dev](https://osv.dev) (GitHub Advisory, NVD, NuGet, npm…), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (sahada istismar edilenler), [FIRST EPSS](https://www.first.org/epss/) (istismar olasılığı), `rules/sca/eol.yaml` (EOL paket/framework) |
+| **SCA** | NuGet (`csproj`/`Directory.Packages.props`; **geçişli** bağımlılıklar `packages.lock.json` veya `obj/project.assets.json`'dan; eski projelerde `packages.config`), npm (`package-lock.json` v1–v3, `yarn.lock` v1/berry, `pnpm-lock.yaml`; lock yoksa `package.json` aralığının alt sınırı, "yaklaşık" işaretli), istemci tarafı kütüphaneler (`libman.json` ve `wwwroot`/`Scripts` altındaki jQuery, Bootstrap, CKEditor, TinyMCE… dosya başlıkları) ve Dockerfile `FROM` imajlarını **güncel** zafiyet veritabanlarına karşı kontrol eder | [OSV.dev](https://osv.dev) (GitHub Advisory, NVD, NuGet, npm…; CVSS v3 ve v4), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (sahada istismar edilenler), [FIRST EPSS](https://www.first.org/epss/) (istismar olasılığı), `rules/sca/eol.yaml` (EOL paket/framework/container imajı) |
 | **CONFIG** | `appsettings*.json`, `web.config`, `nuget.config`, `Dockerfile`, `.env` … içinde düz metin parola, TLS kapatma, ayrıntılı hata, root container vb. | `rules/config/*.yaml` |
 | **DAST** | Çalışan uygulamaya istek atar: yetki atlatma (kaynakta `[Authorize]` olup token'sız 2xx dönenler), JWT `alg=none`/imzasız token, CORS origin yansıtma, güvenlik başlıkları, açık Swagger/.git/appsettings, `--active` ile SQLi/LFI/XSS/SSTI/SSRF/Command injection payload'ları | `rules/dast/*.yaml` |
 
@@ -40,7 +40,7 @@ Sekmeler:
 - Seçilen branch geçici klasöre `git clone --depth 1` ile klonlanır, taranır ve tarama bitince silinir. **git** kurulu olmalıdır (2.31+).
 - Token'lar `%APPDATA%\SecScan\connections.json` içinde ASP.NET Data Protection (Windows'ta DPAPI, kullanıcıya bağlı) ile şifreli saklanır; arayüze geri gönderilmez. Git'e komut satırı yerine ortam değişkeniyle `Authorization` başlığı olarak iletilir, `.git/config`'e veya credential helper'a yazılmaz.
 - Klon adresi API'den sunucu tarafında alınır ve bağlantının sunucusuyla eşleşmesi zorunludur; token başka bir adrese gönderilmez.
-- Rapordaki "Kaynak" alanında repository adresi ve branch görünür. Not: SCA geçişli NuGet bağımlılıkları için `obj/project.assets.json` gerekir; repository'de genellikle bulunmadığından yalnızca doğrudan bağımlılıklar kontrol edilir.
+- Rapordaki "Kaynak" alanında repository adresi ve branch görünür. Not: SCA geçişli NuGet bağımlılıkları için `packages.lock.json` (repository'ye commit'lenebilir; `<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>` ile üretilir) veya `obj/project.assets.json` gerekir. İkisi de yoksa yalnızca doğrudan bağımlılıklar kontrol edilir; floating (`8.*`) veya aralık sürümleri "yaklaşık" olarak raporlanır.
 
 ## Komut satırı (CI/CD için)
 
@@ -156,7 +156,7 @@ validators:
   ssrf: [IsAllowedHost]                 # değişkeni doğrulayan çağrı aynı metotta varsa bulgu düşer
 ```
 
-### 3. EOL / terk edilmiş paket (`packages`, `frameworks`)
+### 3. EOL / terk edilmiş paket (`packages`, `frameworks`, `images`)
 
 ```yaml
 packages:
@@ -167,7 +167,19 @@ packages:
     severity: medium
     message: Eski iç kütüphane.
     replacement: Contoso.Core 3.x
+frameworks:
+  - pattern: '^net[5-9]\.0(-.+)?$'  # TargetFramework değerine uygulanır
+    severity: high
+    message: Desteği bitmiş .NET sürümü.
+images:
+  - id: ORG-IMG-001
+    pattern: '^registry\.contoso\.com/base:1\.'   # Dockerfile FROM imaj referansı
+    severity: medium
+    message: Eski iç taban imajı.
+    replacement: registry.contoso.com/base:2
 ```
+
+> `rules/sca/eol.yaml` içindeki .NET / Node.js / Python EOL tarihleri sabit tutulur; yeni bir sürüm desteği bittiğinde bu dosya güncellenmelidir (dosyada son gözden geçirme tarihi yazar).
 
 ### 4. DAST atağı (`dast`, `sensitive-paths`)
 

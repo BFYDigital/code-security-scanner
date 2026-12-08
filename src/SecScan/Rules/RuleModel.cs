@@ -17,6 +17,7 @@ public sealed class RulePack
     public List<string> Sources { get; set; } = new();
     public List<EolPackage> Packages { get; set; } = new();
     public List<EolFramework> Frameworks { get; set; } = new();
+    public List<EolImage> Images { get; set; } = new();
     public List<DastCheck> Dast { get; set; } = new();
     public List<string> SensitivePaths { get; set; } = new();
     /// <summary>Remote YAML rule packs downloaded by "secscan update".</summary>
@@ -96,6 +97,17 @@ public sealed class EolFramework
     public string Message { get; set; } = "";
 }
 
+/// <summary>Desteği bitmiş container imajı; pattern Dockerfile FROM satırındaki imaj referansına uygulanır.</summary>
+public sealed class EolImage
+{
+    public string Id { get; set; } = "";
+    public string Pattern { get; set; } = "";
+    public string Severity { get; set; } = "medium";
+    public string Message { get; set; } = "";
+    public string? Replacement { get; set; }
+    public List<string> References { get; set; } = new();
+}
+
 public sealed class DastCheck : RuleBase
 {
     /// <summary>query, path, header, body</summary>
@@ -118,6 +130,7 @@ public sealed class RuleSet
     public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
     public List<EolPackage> Packages { get; } = new();
     public List<EolFramework> Frameworks { get; } = new();
+    public List<EolImage> Images { get; } = new();
     public List<DastCheck> Dast { get; } = new();
     public List<string> SensitivePaths { get; } = new();
     public List<string> RemoteRulePacks { get; } = new();
@@ -165,9 +178,9 @@ public static class RuleLoader
         }
         if (pack is null) return "Dosya boş.";
 
-        var all = pack.Rules.Count + pack.Sinks.Count + pack.Dast.Count + pack.Packages.Count + pack.Frameworks.Count
+        var all = pack.Rules.Count + pack.Sinks.Count + pack.Dast.Count + pack.Packages.Count + pack.Frameworks.Count + pack.Images.Count
                   + pack.Sanitizers.Count + pack.Validators.Count + pack.Sources.Count + pack.SensitivePaths.Count + pack.RemoteRulePacks.Count;
-        if (all == 0) return "Dosyada tanınan bir bölüm yok (rules, sinks, sanitizers, validators, sources, packages, frameworks, dast, sensitive-paths).";
+        if (all == 0) return "Dosyada tanınan bir bölüm yok (rules, sinks, sanitizers, validators, sources, packages, frameworks, images, dast, sensitive-paths).";
 
         foreach (var r in pack.Rules)
         {
@@ -183,6 +196,12 @@ public static class RuleLoader
         {
             if (string.IsNullOrWhiteSpace(s.Id) || string.IsNullOrWhiteSpace(s.Kind)) return "Her sink için 'id' ve 'kind' gerekli.";
             if (s.Methods.Count == 0 && s.ObjectCreations.Count == 0) return $"{s.Id}: 'methods' veya 'object-creations' gerekli.";
+        }
+        foreach (var p in pack.Frameworks.Select(f => f.Pattern).Concat(pack.Images.Select(i => i.Pattern))
+                     .Concat(pack.Packages.Where(e => e.Name.Length > 2 && e.Name.StartsWith('/') && e.Name.EndsWith('/')).Select(e => e.Name[1..^1])))
+        {
+            try { _ = new System.Text.RegularExpressions.Regex(p); }
+            catch (ArgumentException ex) { return $"geçersiz regex '{p}': {ex.Message}"; }
         }
         foreach (var d in pack.Dast)
         {
@@ -205,6 +224,7 @@ public static class RuleLoader
         var sinks = new Dictionary<string, TaintSink>(StringComparer.OrdinalIgnoreCase);
         var dast = new Dictionary<string, DastCheck>(StringComparer.OrdinalIgnoreCase);
         var packages = new Dictionary<string, EolPackage>(StringComparer.OrdinalIgnoreCase);
+        var images = new Dictionary<string, EolImage>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var dir in dirs.Where(Directory.Exists))
         {
@@ -234,6 +254,7 @@ public static class RuleLoader
                 foreach (var (k, v) in pack.Sanitizers) Merge(set.Sanitizers, k, v);
                 foreach (var (k, v) in pack.Validators) Merge(set.Validators, k, v);
                 foreach (var s in pack.Sources) set.Sources.Add(s);
+                foreach (var i in pack.Images) images[string.IsNullOrEmpty(i.Id) ? i.Pattern : i.Id] = i;
                 set.Frameworks.AddRange(pack.Frameworks);
                 set.SensitivePaths.AddRange(pack.SensitivePaths);
                 set.RemoteRulePacks.AddRange(pack.RemoteRulePacks);
@@ -244,6 +265,7 @@ public static class RuleLoader
         set.Sinks.AddRange(sinks.Values.Where(r => !r.Disabled));
         set.Dast.AddRange(dast.Values.Where(r => !r.Disabled));
         set.Packages.AddRange(packages.Values);
+        set.Images.AddRange(images.Values);
         return set;
     }
 

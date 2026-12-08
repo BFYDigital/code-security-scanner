@@ -286,6 +286,7 @@ app.MapGet("/api/rules", (string? source) =>
         .Concat(rules.Sinks.Select(s => new { s.Id, s.Title, severity = s.SeverityValue.ToString(), type = "TAINT:" + s.Kind, detail = string.Join(", ", s.Methods.Concat(s.ObjectCreations)) }))
         .Concat(rules.Dast.Select(d => new { d.Id, d.Title, severity = d.SeverityValue.ToString(), type = "DAST", detail = string.Join("  ", d.Payloads) }))
         .Concat(rules.Packages.Select(p => new { Id = string.IsNullOrEmpty(p.Id) ? p.Name : p.Id, Title = p.Message, severity = SeverityParser.Parse(p.Severity).ToString(), type = "EOL:" + p.Ecosystem, detail = p.Name + (p.Below is null ? "" : " < " + p.Below) }))
+        .Concat(rules.Images.Select(i => new { Id = string.IsNullOrEmpty(i.Id) ? i.Pattern : i.Id, Title = i.Message, severity = SeverityParser.Parse(i.Severity).ToString(), type = "EOL:Image", detail = i.Pattern }))
         .OrderBy(x => x.type).ThenBy(x => x.Id)
         .ToList();
 
@@ -425,7 +426,7 @@ static bool IsSafeName(string s) => s.Length > 0 && s.All(c => char.IsLetterOrDi
 
 static object? Counts(RulePack? p) => p is null ? null : new
 {
-    rules = p.Rules.Count, sinks = p.Sinks.Count, dast = p.Dast.Count, packages = p.Packages.Count,
+    rules = p.Rules.Count, sinks = p.Sinks.Count, dast = p.Dast.Count, packages = p.Packages.Count, images = p.Images.Count,
     sanitizers = p.Sanitizers.Sum(x => x.Value.Count), validators = p.Validators.Sum(x => x.Value.Count),
     sources = p.Sources.Count, sensitivePaths = p.SensitivePaths.Count
 };

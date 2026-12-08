@@ -251,7 +251,7 @@ DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
         foreach (var r in rules.Rules.OrderBy(r => r.Id)) Console.WriteLine($"  {r.Id,-24} {r.SeverityValue,-8} {r.Category,-6} {r.Title}");
         foreach (var s in rules.Sinks.OrderBy(r => r.Id)) Console.WriteLine($"  {s.Id,-24} {s.SeverityValue,-8} TAINT  {s.Title} [{s.Kind}]");
         foreach (var d in rules.Dast.OrderBy(r => r.Id)) Console.WriteLine($"  {d.Id,-24} {d.SeverityValue,-8} DAST   {d.Title}");
-        Console.WriteLine($"  + {rules.Packages.Count} EOL paket kuralı, {rules.Frameworks.Count} EOL framework kuralı, {rules.SensitivePaths.Count} hassas yol");
+        Console.WriteLine($"  + {rules.Packages.Count} EOL paket kuralı, {rules.Frameworks.Count} EOL framework kuralı, {rules.Images.Count} EOL imaj kuralı, {rules.SensitivePaths.Count} hassas yol");
         return 0;
     }
 }
