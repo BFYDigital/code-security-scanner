@@ -60,7 +60,8 @@ public static class ScanRunner
                 result.Findings.AddRange(new UploadAnalyzer(project, rules).Analyze());
                 result.Findings.AddRange(new MethodRuleAnalyzer(project, rules).Analyze());
                 result.Findings.AddRange(new PatternRuleAnalyzer(rules).Analyze(files, "SAST"));
-                Log.Info($"  {project.Trees.Count} C# dosyası, {endpoints.Count} endpoint.");
+                var unused = UsageAnalyzer.MarkUnused(project, files, result.Findings);
+                Log.Info($"  {project.Trees.Count} C# dosyası, {endpoints.Count} endpoint, {unused} bulgu kullanılmayan kodda.");
             }
         }
 

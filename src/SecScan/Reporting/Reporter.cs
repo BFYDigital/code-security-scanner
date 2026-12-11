@@ -16,14 +16,18 @@ public sealed class ScanResult
     public List<EndpointInfo> Endpoints { get; } = new();
     public int RuleFiles { get; set; }
 
+    /// <summary>Findings in live code first, then those in unused methods; each by severity.</summary>
     public IEnumerable<Finding> Ordered => Findings
-        .OrderByDescending(f => f.Severity)
+        .OrderBy(f => f.Unused)
+        .ThenByDescending(f => f.Severity)
         .ThenByDescending(f => f.Confidence)
         .ThenBy(f => f.Category)
         .ThenBy(f => f.File)
         .ThenBy(f => f.Line);
 
     public int Count(Severity s) => Findings.Count(f => f.Severity == s);
+    public int CountUnused(Severity s) => Findings.Count(f => f.Severity == s && f.Unused);
+    public int UnusedCount => Findings.Count(f => f.Unused);
 }
 
 public static class Reporter
@@ -67,23 +71,32 @@ public static class Reporter
         if (r.Target is not null) sb.AppendLine($"- **Hedef (DAST):** {r.Target}");
         sb.AppendLine($"- **Tarih:** {r.StartedAt:yyyy-MM-dd HH:mm}  |  **Süre:** {r.Duration.TotalSeconds:0.0} sn  |  **Kural dosyası:** {r.RuleFiles}").AppendLine();
 
-        sb.AppendLine("| Önem | Adet |").AppendLine("|---|---|");
-        foreach (var s in Enum.GetValues<Severity>().Reverse()) sb.AppendLine($"| {Emoji(s)} {SevTr(s)} | {r.Count(s)} |");
+        sb.AppendLine("| Önem | Adet | Kullanılmayan kodda |").AppendLine("|---|---|---|");
+        foreach (var s in Enum.GetValues<Severity>().Reverse()) sb.AppendLine($"| {Emoji(s)} {SevTr(s)} | {r.Count(s)} | {r.CountUnused(s)} |");
         sb.AppendLine();
 
-        sb.AppendLine("## Bulgular").AppendLine();
-        sb.AppendLine("| # | Önem | Kategori | Kural | Başlık | Konum |").AppendLine("|---|---|---|---|---|---|");
+        var ordered = r.Ordered.ToList();
         var i = 0;
-        foreach (var f in r.Ordered)
-            sb.AppendLine($"| {++i} | {Emoji(f.Severity)} {SevTr(f.Severity)} | {f.Category} | `{f.RuleId}` | {Md(f.Title)} | `{Md(f.Location)}` |");
-        sb.AppendLine();
+        void Table(string title, IEnumerable<Finding> list, string? note = null)
+        {
+            sb.AppendLine($"## {title}").AppendLine();
+            if (note is not null) sb.AppendLine(note).AppendLine();
+            sb.AppendLine("| # | Önem | Kategori | Kural | Başlık | Konum |").AppendLine("|---|---|---|---|---|---|");
+            foreach (var f in list)
+                sb.AppendLine($"| {++i} | {Emoji(f.Severity)} {SevTr(f.Severity)} | {f.Category} | `{f.RuleId}` | {Md(f.Title)} | `{Md(f.Location)}`{(f.Unused ? $" ({Md(f.UnusedMember ?? "")})" : "")} |");
+            sb.AppendLine();
+        }
+        Table("Bulgular", ordered.Where(f => !f.Unused));
+        if (r.UnusedCount > 0)
+            Table($"Kullanılmayan Koddaki Bulgular ({r.UnusedCount})", ordered.Where(f => f.Unused), UnusedNote);
 
         i = 0;
-        foreach (var f in r.Ordered)
+        foreach (var f in ordered)
         {
-            sb.AppendLine($"### {++i}. {Emoji(f.Severity)} {Md(f.Title)}").AppendLine();
+            sb.AppendLine($"### {++i}. {Emoji(f.Severity)} {Md(f.Title)}{(f.Unused ? " — ⚪ KULLANILMIYOR" : "")}").AppendLine();
             sb.AppendLine($"- **Kural:** `{f.RuleId}`  |  **Önem:** {SevTr(f.Severity)}  |  **Güven:** {f.Confidence}  |  **Kategori:** {f.Category}");
             sb.AppendLine($"- **Konum:** `{f.Location}`");
+            if (f.Unused) sb.AppendLine($"- **Kullanılmayan metot:** `{f.UnusedMember}` (taranan kodda çağıranı yok)");
             if (f.Cwe is not null || f.Owasp is not null) sb.AppendLine($"- **Sınıf:** {f.Cwe} {f.Owasp}");
             if (f.Tags.Count > 0) sb.AppendLine($"- **Etiketler:** {string.Join(", ", f.Tags)}");
             sb.AppendLine().AppendLine(f.Message).AppendLine();
@@ -101,6 +114,11 @@ public static class Reporter
         }
         return sb.ToString();
     }
+
+    private const string UnusedNote =
+        "Bu bulgular, taranan kodda hiçbir yerden çağrılmayan metotların içinde. Önem dereceleri aynıdır: " +
+        "metot ileride kullanılırsa açık devreye girer. En güvenli çözüm metodu silmektir; silinemiyorsa açığı yine kapatın. " +
+        "Not: başka bir çözümden/projeden veya yansıma (reflection) ile çağrılan metotlar burada görünebilir.";
 
     private static string Md(string s) => s.Replace("|", "\\|").Replace("\n", " ");
 
@@ -137,6 +155,11 @@ details.f summary{padding:10px 14px;cursor:pointer;display:flex;gap:10px;align-i
 table{border-collapse:collapse;width:100%;background:#fff;font-size:13px}th,td{border:1px solid #e1e4e8;padding:6px 8px;text-align:left}
 th{background:#eef1f5}td code{font-size:12px}.anon{color:var(--c);font-weight:600}
 h2{margin-top:28px}
+.card small{display:block;font-size:11px;color:#777;margin-top:2px}
+.unused-b{font-size:11px;font-weight:700;color:#555;background:#e0e0e0;border:1px dashed #888;padding:2px 6px;border-radius:4px}
+details.f.unused{opacity:.85;background:#fafafa}
+.unote{background:#f3f3f3;border-left:4px solid #888;padding:8px 12px;border-radius:4px;font-size:13px;color:#444}
+.toolbar label{display:flex;align-items:center;gap:5px;font-size:14px}
 </style></head><body>
 """);
         sb.Append($"<header><h1>🛡️ SecScan Güvenlik Raporu</h1><div class=\"meta\">Kaynak: {H(r.Source)}");
@@ -145,19 +168,34 @@ h2{margin-top:28px}
 
         sb.Append("<div class=\"cards\">");
         foreach (var s in Enum.GetValues<Severity>().Reverse())
-            sb.Append($"<div class=\"card {s}\" data-sev=\"{s}\"><b>{r.Count(s)}</b>{SevTr(s)}</div>");
+        {
+            var u = r.CountUnused(s);
+            sb.Append($"<div class=\"card {s}\" data-sev=\"{s}\"><b>{r.Count(s)}</b>{SevTr(s)}{(u > 0 ? $"<small>{u} kullanılmayan kodda</small>" : "")}</div>");
+        }
         sb.Append("</div>");
 
         var cats = r.Findings.Select(f => f.Category).Distinct().OrderBy(c => c);
         sb.Append("<div class=\"toolbar\"><input id=\"q\" placeholder=\"Ara: kural, dosya, mesaj, CVE…\"><select id=\"cat\"><option value=\"\">Tüm kategoriler</option>");
         foreach (var c in cats) sb.Append($"<option>{H(c)}</option>");
-        sb.Append("</select></div><div id=\"list\">");
+        sb.Append("</select>");
+        if (r.UnusedCount > 0) sb.Append("<label><input type=\"checkbox\" id=\"hideUnused\"> Kullanılmayan kodu gizle</label>");
+        sb.Append("</div><div id=\"list\">");
 
-        foreach (var f in r.Ordered)
+        var ordered = r.Ordered.ToList();
+        var unusedHeaderWritten = false;
+        if (r.UnusedCount > 0) sb.Append($"<h2>Bulgular ({ordered.Count(f => !f.Unused)})</h2>");
+        foreach (var f in ordered)
         {
-            sb.Append($"<details class=\"f {f.Severity}\" data-sev=\"{f.Severity}\" data-cat=\"{H(f.Category)}\"><summary>");
+            if (f.Unused && !unusedHeaderWritten)
+            {
+                unusedHeaderWritten = true;
+                sb.Append($"<div class=\"usec\"><h2>Kullanılmayan Koddaki Bulgular ({r.UnusedCount})</h2><p class=\"unote\">{H(UnusedNote)}</p></div>");
+            }
+            sb.Append($"<details class=\"f {f.Severity}{(f.Unused ? " unused" : "")}\" data-sev=\"{f.Severity}\" data-cat=\"{H(f.Category)}\" data-unused=\"{(f.Unused ? 1 : 0)}\"><summary>");
             sb.Append($"<span class=\"badge b-{f.Severity}\">{SevTr(f.Severity)}</span><span class=\"cat\">{H(f.Category)}</span>");
+            if (f.Unused) sb.Append("<span class=\"unused-b\" title=\"Bu metodu taranan kodda çağıran yok\">KULLANILMIYOR</span>");
             sb.Append($"<strong>{H(f.Title)}</strong><span class=\"rid\">{H(f.RuleId)}</span><span class=\"loc\">{H(f.Location)}</span></summary><div class=\"body\">");
+            if (f.Unused) sb.Append($"<p class=\"unote\"><b>{H(f.UnusedMember)}</b> metodunu taranan kodda çağıran yok. Önem derecesi değişmedi: metot kullanılmaya başlanırsa açık devreye girer. Kullanılmıyorsa silin.</p>");
             sb.Append($"<p>{H(f.Message)}</p>");
             if (!string.IsNullOrWhiteSpace(f.Snippet)) sb.Append($"<pre>{H(f.Snippet)}</pre>");
             sb.Append($"<p style=\"font-size:12px;color:#555\">Güven: {f.Confidence} {(f.Cwe is null ? "" : " · " + H(f.Cwe))} {(f.Owasp is null ? "" : " · " + H(f.Owasp))}</p>");
@@ -183,11 +221,12 @@ h2{margin-top:28px}
 
         sb.Append("""
 </main><script>
-const off=new Set();const q=document.getElementById('q'),cat=document.getElementById('cat');
-function apply(){const t=q.value.toLowerCase(),c=cat.value;document.querySelectorAll('details.f').forEach(d=>{
-const ok=!off.has(d.dataset.sev)&&(!c||d.dataset.cat===c)&&(!t||d.textContent.toLowerCase().includes(t));d.style.display=ok?'':'none';});}
+const off=new Set();const q=document.getElementById('q'),cat=document.getElementById('cat'),hu=document.getElementById('hideUnused');
+function apply(){const t=q.value.toLowerCase(),c=cat.value,h=hu&&hu.checked;document.querySelectorAll('details.f').forEach(d=>{
+const ok=!off.has(d.dataset.sev)&&(!c||d.dataset.cat===c)&&!(h&&d.dataset.unused==='1')&&(!t||d.textContent.toLowerCase().includes(t));d.style.display=ok?'':'none';});
+document.querySelectorAll('.usec').forEach(s=>s.style.display=h?'none':'');}
 document.querySelectorAll('.card').forEach(c=>c.onclick=()=>{const s=c.dataset.sev;off.has(s)?off.delete(s):off.add(s);c.classList.toggle('off');apply();});
-q.oninput=apply;cat.onchange=apply;
+q.oninput=apply;cat.onchange=apply;if(hu)hu.onchange=apply;
 </script></body></html>
 """);
         return sb.ToString();
@@ -197,6 +236,7 @@ q.oninput=apply;cat.onchange=apply;
     {
         r.Source, r.Target, r.StartedAt, DurationSeconds = r.Duration.TotalSeconds,
         Summary = Enum.GetValues<Severity>().ToDictionary(s => s.ToString(), r.Count),
+        UnusedSummary = Enum.GetValues<Severity>().ToDictionary(s => s.ToString(), r.CountUnused),
         Findings = r.Ordered, r.Endpoints
     }, new JsonSerializerOptions { WriteIndented = true, Converters = { new JsonStringEnumConverter() }, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 }

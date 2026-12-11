@@ -165,11 +165,12 @@ DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
                 Severity.Critical => ConsoleColor.Red, Severity.High => ConsoleColor.DarkYellow, Severity.Medium => ConsoleColor.Yellow,
                 Severity.Low => ConsoleColor.Cyan, _ => ConsoleColor.Gray
             };
-            Console.WriteLine($"  {s,-9} {c}");
+            var u = r.CountUnused(s);
+            Console.WriteLine($"  {s,-9} {c}{(u > 0 ? $"  ({u} kullanılmayan kodda)" : "")}");
             Console.ForegroundColor = old;
         }
         foreach (var f in r.Ordered.Where(f => f.Severity >= Severity.High).Take(25))
-            Console.WriteLine($"  [{f.Severity}] {f.RuleId} {f.Title} -> {f.Location}");
+            Console.WriteLine($"  [{f.Severity}] {f.RuleId} {f.Title} -> {f.Location}{(f.Unused ? $"  [KULLANILMIYOR: {f.UnusedMember}]" : "")}");
         Console.WriteLine();
     }
 

@@ -57,6 +57,10 @@ public sealed class Finding
     public List<string> References { get; init; } = new();
     /// <summary>Free-form tags such as CVE ids, "KEV", endpoint name.</summary>
     public List<string> Tags { get; init; } = new();
+    /// <summary>True when the finding sits in a method nothing in the scanned code calls (dead code).</summary>
+    public bool Unused { get; set; }
+    /// <summary>The unused method, as "Class.Method".</summary>
+    public string? UnusedMember { get; set; }
 
     public string Location => File is null ? "-" : Line > 0 ? $"{File}:{Line}" : File;
 

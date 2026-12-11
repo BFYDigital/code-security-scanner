@@ -257,6 +257,20 @@ Yanlış pozitif için ilgili satıra veya bir üst satıra:
 
 `secscan-ignore` (id'siz) o satırdaki tüm kuralları bastırır.
 
+## Kullanılmayan koddaki bulgular
+
+Bulgu, taranan kodda hiçbir yerden çağrılmayan bir metodun içindeyse **KULLANILMIYOR** olarak işaretlenir. Önem derecesi değişmez; raporlarda ayrı bölümde listelenir (HTML'de "Kullanılmayan kodu gizle" seçeneği, konsolda `[KULLANILMIYOR: Sınıf.Metot]`, JSON'da `Unused` / `UnusedMember` / `UnusedSummary`). `--fail-on` bu bulguları da sayar.
+
+Erişilebilirlik giriş noktalarından hesaplanır, döngüsel ölü çağrılar ve yalnız ölü koddan çağrılan metotlar da ölü sayılır. Giriş noktaları şunlardır:
+- controller action'ları
+- `override`, `virtual`, `abstract` ve `partial` metotlar, açık arayüz uygulamaları
+- öznitelikli metotlar
+- `Main`, `Configure`, `Dispose`, `Invoke` gibi çerçeve adları, `On*` ve `Page_Load` gibi olay adları
+- dış bir tip/arayüzden türeyen sınıfların public metotları
+- adı view, script veya config dosyalarında ya da bir string içinde geçen metotlar
+
+Eşleştirme ada göre yapılır: aynı adlı bir metodun çağrılması hepsini canlı sayar. Hata payı "kullanılıyor" yönündedir. Başka bir çözümden veya reflection ile çağrılan metotlar yanlışlıkla kullanılmıyor görünebilir.
+
 ## Yerleşik analizörler
 
 | Kural | Açıklama |
