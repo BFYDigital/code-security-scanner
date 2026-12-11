@@ -219,7 +219,7 @@ Yanlış pozitif için ilgili satıra veya bir üst satıra:
 
 | Kural | Açıklama |
 |---|---|
-| `CS-AUTH-001` | Yetkilendirmesiz endpoint; `//[Authorize]` yorumlanmışsa **KRİTİK** |
+| `CS-AUTH-001` | Yetkilendirmesiz endpoint; `//[Authorize]` (ya da yorumlanmış özel yetki filtresi) varsa **KRİTİK**. `[Authorize]` dışında projede tanımlı özel yetki filtreleri de tanınır: bir filtre tabanından (`ActionFilterAttribute`, `AuthorizationFilterAttribute`, `IAuthorizationFilter`, `TypeFilterAttribute` …) doğrudan ya da proje sınıfları üzerinden türeyen ve isteği 401/403 ile reddeden öznitelikler (ör. Web API `[Auth]`). `config.Filters.Add(new Auth())` gibi global kayıtlar da tüm uçları kapsar |
 | `CS-AUTH-002` | Durum değiştiren işlem yalnızca `[Authorize]` ile korunuyor, aynı controller'da permission politikaları var |
 | `CS-AUTH-003` | `[AllowAnonymous]` durum değiştiren işlem (bilgi) |
 | `CS-SQLI-001` | SQL metni içinde tırnak arasına (`N'{x}'`, `"'" + x + "'"`, `string.Format("'{0}'")`) kaçışsız değer. Değer HTTP isteğinden geliyorsa **KRİTİK** |

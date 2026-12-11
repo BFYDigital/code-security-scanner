@@ -107,6 +107,81 @@ public sealed class AnalyzerTests : IDisposable
         Assert.DoesNotContain(findings, f => f.Message.Contains("ping"));
     }
 
+    private const string WebApiFilters = """
+        using System.Net;
+        using System.Net.Http;
+        using System.Web.Http;
+        using System.Web.Http.Controllers;
+        using System.Web.Http.Filters;
+        public class Auth : ActionFilterAttribute
+        {
+            public override void OnActionExecuting(HttpActionContext c)
+            {
+                if (!Check(c.Request)) c.Response = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+            private bool Check(HttpRequestMessage r) => false;
+        }
+        public class BasicAuthenticationFilter : AuthorizationFilterAttribute
+        {
+            public override void OnAuthorization(HttpActionContext c) { if (!OnAuthorizeUser()) Challenge(c); }
+            protected virtual bool OnAuthorizeUser() => false;
+            void Challenge(HttpActionContext c) { }
+        }
+        public class BasicAuth : BasicAuthenticationFilter { protected override bool OnAuthorizeUser() => true; }
+        public class LogAttribute : ActionFilterAttribute
+        {
+            public override void OnActionExecuting(HttpActionContext c) { System.Console.WriteLine(c.Request.RequestUri); }
+        }
+        """;
+
+    [Fact]
+    public void ProjectDefinedAuthFilters_AreRecognized_ButNonRejectingFiltersAreNot()
+    {
+        var findings = Scan(WebApiFilters + """
+            [RoutePrefix("api/component")]
+            [Auth]
+            public class ComponentController : ApiController
+            {
+                [HttpPost] public void Add(Model m) { }
+            }
+            public class UserController : ApiController
+            {
+                [HttpPost] [Auth] public void Edit(Model m) { }
+                [HttpPost] [BasicAuth] public void Sync(Model m) { }
+                [HttpPost] [AllowAnonymous] public void Login(Model m) { }
+                [HttpPost] [Log] public void Logged(Model m) { }
+            }
+            [Log]
+            //[Auth]
+            public class FileController : ApiController
+            {
+                [HttpPost] public void Upload(Model m) { }
+            }
+            """);
+
+        var auth = findings.Where(f => f.RuleId == "CS-AUTH-001").ToList();
+        Assert.Equal(2, auth.Count);
+        Assert.Contains(auth, f => f.Snippet!.StartsWith("Logged(") && f.Severity == Severity.High);
+        Assert.Contains(auth, f => f.Snippet!.StartsWith("Upload(") && f.Severity == Severity.Critical);
+    }
+
+    [Fact]
+    public void GloballyRegisteredProjectAuthFilter_CoversUnattributedActions()
+    {
+        var findings = Scan(WebApiFilters + """
+            public static class WebApiConfig
+            {
+                public static void Register(HttpConfiguration config) { config.Filters.Add(new Auth()); }
+            }
+            public class PageController : ApiController
+            {
+                [HttpPost] public void Add(Model m) { }
+            }
+            """);
+
+        Assert.DoesNotContain(findings, f => f.RuleId == "CS-AUTH-001");
+    }
+
     [Fact]
     public void TaintFlowsThroughHelperIntoFileAndHttpSinks_UnlessSanitizedOrFixedHost()
     {
