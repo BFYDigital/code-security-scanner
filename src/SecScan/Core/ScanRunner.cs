@@ -30,7 +30,7 @@ public static class ScanRunner
             Target = o.Target,
             RuleFiles = rules.LoadedFiles.Count
         };
-        Log.Info($"SecScan  |  {rules.LoadedFiles.Count} kural dosyası, {rules.Rules.Count} desen kuralı, {rules.Sinks.Count} taint sink, {rules.Dast.Count} DAST kontrolü");
+        Log.Info($"SecScan  |  {rules.LoadedFiles.Count} kural dosyası, {rules.Rules.Count} desen kuralı, {rules.MethodRules.Count} Roslyn metot kuralı, {rules.Sinks.Count} taint sink, {rules.Dast.Count} DAST kontrolü");
 
         SourceFiles? files = null;
         if (o.SourcePath is not null)
@@ -58,6 +58,7 @@ public static class ScanRunner
                 result.Findings.AddRange(new SqlBuildAnalyzer(project, taint, rules).Analyze());
                 result.Findings.AddRange(new SinkAnalyzer(project, taint, rules).Analyze());
                 result.Findings.AddRange(new UploadAnalyzer(project, rules).Analyze());
+                result.Findings.AddRange(new MethodRuleAnalyzer(project, rules).Analyze());
                 result.Findings.AddRange(new PatternRuleAnalyzer(rules).Analyze(files, "SAST"));
                 Log.Info($"  {project.Trees.Count} C# dosyası, {endpoints.Count} endpoint.");
             }

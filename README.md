@@ -75,6 +75,9 @@ secscan update
 
 # Kuralları listele
 secscan rules list
+
+# Kuralları tests/ örnekleriyle doğrula (CI'da da kullanılabilir; hata varsa çıkış kodu 1)
+secscan rules test .\rules\custom
 ```
 
 | Seçenek | Açıklama |
@@ -156,6 +159,45 @@ validators:
   ssrf: [IsAllowedHost]                 # değişkeni doğrulayan çağrı aynı metotta varsa bulgu düşer
 ```
 
+### 2b. Roslyn metot / endpoint kuralı (`method-rules`)
+
+Kodu metin olarak değil sözdizimi ağacı olarak değerlendirir: öznitelik ile metot arasındaki yorumlar, satır bölünmesi, tam ad yazımı (`[System.Web.Http.AllowAnonymous]`), sınıf düzeyindeki öznitelikler sonucu değiştirmez; yorum satırına alınmış öznitelik sayılmaz. Tüm koşullar VE ile birleşir; bulgu metodun imza satırında raporlanır.
+
+```yaml
+method-rules:
+  - id: ORG-EP-001
+    title: Anonim senkron ucu
+    severity: high
+    scope: action                  # action (varsayılan: controller'da public, static/[NonAction] değil) | controller | any
+    name: 'Sync|Publish'           # metot adı (regex, kısmi, harf duyarsız)
+    has-attribute: [AllowAnonymous] # her girdi bir öznitelikle tam eşleşmeli ("Attribute" eki/namespace atılır)
+    missing-attribute: []          # biri varsa kural uygulanmaz
+    attribute-scope: both          # method | class | both
+    http-methods: [GET]            # fiil özniteliği yoksa her fiil; Web API 2'de Get*/Post* öneki, önek yoksa POST
+    parameter:                     # en az bir parametre hepsine uymalı
+      name: '^token$'
+      type: '^string$'
+      missing-attribute: [FromHeader]
+    body-contains: ['SaveChanges'] # metot gövdesinde (yorumlar hariç) regex
+    body-not-contains: []
+    message: ...
+```
+
+Aynı `id` farklı bölümlerde tanımlanırsa (ör. önce `rules`, sonra `method-rules`) yalnızca en son yüklenen kullanılır.
+
+### Kural testleri (`secscan rules test`)
+
+Kural klasöründeki `tests/` alt klasörü kural olarak yüklenmez; içindeki örnek dosyalar taranıp açıklama satırlarıyla karşılaştırılır:
+
+```csharp
+// ruleid: ORG-EP-001     <- sonraki kod satırında bu kural bulgu ÜRETMELİ
+public IActionResult SyncAll() => Ok();
+// ok: ORG-EP-001         <- sonraki kod satırında bulgu ÜRETMEMELİ
+public IActionResult GetPage() => Ok();
+```
+
+Yorum işareti `//`, `#`, `<!--`, `/*` veya `@*` olabilir; birden çok id virgülle ayrılır, açıklama kod satırının sonuna da yazılabilir. Dosyada adı geçen bir kural işaretlenmemiş bir satırda bulgu üretirse o da hata sayılır. Komut, testi olmayan kuralları da listeler. `secscan rules test <klasör>` kuralları o klasörden yükler (kurulu kopyayı ezer); klasör verilmezse yüklü kural klasörlerindeki tüm `tests/` klasörleri çalıştırılır.
+
 ### 3. EOL / terk edilmiş paket (`packages`, `frameworks`, `images`)
 
 ```yaml
@@ -224,6 +266,7 @@ Yanlış pozitif için ilgili satıra veya bir üst satıra:
 | `CS-AUTH-003` | `[AllowAnonymous]` durum değiştiren işlem (bilgi) |
 | `CS-SQLI-001` | SQL metni içinde tırnak arasına (`N'{x}'`, `"'" + x + "'"`, `string.Format("'{0}'")`) kaçışsız değer. Değer HTTP isteğinden geliyorsa **KRİTİK** |
 | `CS-UPLOAD-001/2/3` | Upload: whitelist yok / yalnız Content-Type / içerik (magic byte) doğrulaması yok |
+| `method-rules` | YAML ile tanımlanan Roslyn metot/endpoint kuralları (öznitelik, ad, HTTP fiili, parametre, gövde) |
 
 Taint sink kuralları: `CS-SQLI-002/003`, `CS-SSRF-001/002/003`, `CS-PATH-001/002`, `CS-CMDI-001`, `CS-REDIRECT-001`, `CS-DESER-001`, `CS-XXE-001`, `CS-LDAP-001` (`rules/csharp/taint.yaml`).
 

@@ -283,6 +283,7 @@ app.MapGet("/api/rules", (string? source) =>
     Log.Sink = null;
 
     var items = rules.Rules.Select(r => new { r.Id, r.Title, severity = r.SeverityValue.ToString(), type = r.Category.ToUpperInvariant(), detail = string.Join(" | ", r.Patterns) })
+        .Concat(rules.MethodRules.Select(m => new { m.Id, m.Title, severity = m.SeverityValue.ToString(), type = "ROSLYN", detail = string.Join(" | ", new[] { m.Name is null ? null : "ad: " + m.Name, m.HasAttribute.Count > 0 ? "öznitelik: " + string.Join(", ", m.HasAttribute) : null, m.HttpMethods.Count > 0 ? "fiil: " + string.Join(",", m.HttpMethods) : null, m.Parameter is null ? null : "parametre: " + (m.Parameter.Name ?? m.Parameter.Type) }.Where(x => x is not null)) }))
         .Concat(rules.Sinks.Select(s => new { s.Id, s.Title, severity = s.SeverityValue.ToString(), type = "TAINT:" + s.Kind, detail = string.Join(", ", s.Methods.Concat(s.ObjectCreations)) }))
         .Concat(rules.Dast.Select(d => new { d.Id, d.Title, severity = d.SeverityValue.ToString(), type = "DAST", detail = string.Join("  ", d.Payloads) }))
         .Concat(rules.Packages.Select(p => new { Id = string.IsNullOrEmpty(p.Id) ? p.Name : p.Id, Title = p.Message, severity = SeverityParser.Parse(p.Severity).ToString(), type = "EOL:" + p.Ecosystem, detail = p.Name + (p.Below is null ? "" : " < " + p.Below) }))
@@ -426,7 +427,7 @@ static bool IsSafeName(string s) => s.Length > 0 && s.All(c => char.IsLetterOrDi
 
 static object? Counts(RulePack? p) => p is null ? null : new
 {
-    rules = p.Rules.Count, sinks = p.Sinks.Count, dast = p.Dast.Count, packages = p.Packages.Count, images = p.Images.Count,
+    rules = p.Rules.Count, methodRules = p.MethodRules.Count, sinks = p.Sinks.Count, dast = p.Dast.Count, packages = p.Packages.Count, images = p.Images.Count,
     sanitizers = p.Sanitizers.Sum(x => x.Value.Count), validators = p.Validators.Sum(x => x.Value.Count),
     sources = p.Sources.Count, sensitivePaths = p.SensitivePaths.Count
 };

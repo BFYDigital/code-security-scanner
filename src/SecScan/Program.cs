@@ -21,6 +21,8 @@ Kullanım:
   secscan update                                 CISA KEV / OSV önbelleğini ve uzak kural paketlerini güncelle
   secscan rules list [--rules <klasör>]          Yüklü kuralları listele
   secscan rules add <dosya|url>                  Kullanıcı kural klasörüne YAML kural paketi ekle
+  secscan rules test [<klasör>] [--rules <k>]    Kural klasörlerindeki tests/ örnekleriyle kuralları doğrula
+                                                 (klasör verilirse kurallar da oradan yüklenir)
 
 Tarama seçenekleri:
   --only sast,sca,config,dast   Çalışacak modüller (varsayılan: sast,sca,config; --target varsa +dast)
@@ -61,6 +63,7 @@ DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
                 "update" => await UpdateAsync(),
                 "rules" when args.Length > 1 && args[1] == "list" => ListRules(ParseOptions(args.Skip(2).ToArray(), requireSource: false)),
                 "rules" when args.Length > 2 && args[1] == "add" => await AddRulesAsync(args[2]),
+                "rules" when args.Length > 1 && args[1] == "test" => await TestRulesAsync(args.Skip(2).ToArray()),
                 _ => Fail("Bilinmeyen komut. 'secscan --help' ile kullanımı görün.")
             };
         }
@@ -241,6 +244,54 @@ DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
             ? (n.EndsWith(".yaml") || n.EndsWith(".yml") ? n : n + ".yaml")
             : "remote.yaml";
 
+    private static async Task<int> TestRulesAsync(string[] args)
+    {
+        string? path = null;
+        var extra = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--rules" && i + 1 < args.Length) extra.Add(args[++i]);
+            else if (args[i].StartsWith('-')) return Fail($"Bilinmeyen seçenek: {args[i]}");
+            else path = args[i];
+        }
+
+        List<string> dirs;
+        if (path is not null)
+        {
+            if (!Directory.Exists(path)) return Fail($"Klasör bulunamadı: {path}");
+            dirs = RuleTester.FindTestDirs(path);
+            // Kaynaktaki güncel kurallar kurulu kopyayı ezsin (aynı id sonra yükleneni kullanır)
+            var root = Path.GetFileName(Path.GetFullPath(path)).Equals("tests", StringComparison.OrdinalIgnoreCase)
+                ? Directory.GetParent(Path.GetFullPath(path))!.FullName : path;
+            extra.Insert(0, root);
+        }
+        else
+        {
+            dirs = RuleLoader.DefaultDirs(extra).SelectMany(RuleTester.FindTestDirs).Distinct().ToList();
+        }
+        if (dirs.Count == 0) return Fail("Test klasörü (tests/) bulunamadı.");
+
+        foreach (var d in dirs) Console.WriteLine("Test klasörü: " + d);
+        var report = await RuleTester.RunAsync(dirs, extra);
+        Console.WriteLine();
+        foreach (var w in report.Warnings) Console.WriteLine(w);
+
+        var old = Console.ForegroundColor;
+        foreach (var f in report.Failures)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("  HATA  " + f);
+        }
+        Console.ForegroundColor = old;
+        if (report.Untested.Count > 0)
+            Console.WriteLine($"\nTesti olmayan kurallar ({report.Untested.Count}): {string.Join(", ", report.Untested)}");
+
+        Console.ForegroundColor = report.Success ? ConsoleColor.Green : ConsoleColor.Red;
+        Console.WriteLine($"\n{report.Expectations} beklenti, {report.TestedRules} kural, {report.Failures.Count} hata -> {(report.Success ? "BAŞARILI" : "BAŞARISIZ")}");
+        Console.ForegroundColor = old;
+        return report.Success ? 0 : 1;
+    }
+
     private static int ListRules(ScanOptions o)
     {
         var rules = LoadRules(o);
@@ -249,6 +300,7 @@ DAST seçenekleri (yalnızca yetkili olduğunuz sistemlerde kullanın):
         Console.WriteLine();
         Console.WriteLine("Yerleşik Roslyn analizörleri: CS-AUTH-001/002/003, CS-SQLI-001, CS-UPLOAD-001/002/003");
         foreach (var r in rules.Rules.OrderBy(r => r.Id)) Console.WriteLine($"  {r.Id,-24} {r.SeverityValue,-8} {r.Category,-6} {r.Title}");
+        foreach (var m in rules.MethodRules.OrderBy(r => r.Id)) Console.WriteLine($"  {m.Id,-24} {m.SeverityValue,-8} ROSLYN {m.Title}");
         foreach (var s in rules.Sinks.OrderBy(r => r.Id)) Console.WriteLine($"  {s.Id,-24} {s.SeverityValue,-8} TAINT  {s.Title} [{s.Kind}]");
         foreach (var d in rules.Dast.OrderBy(r => r.Id)) Console.WriteLine($"  {d.Id,-24} {d.SeverityValue,-8} DAST   {d.Title}");
         Console.WriteLine($"  + {rules.Packages.Count} EOL paket kuralı, {rules.Frameworks.Count} EOL framework kuralı, {rules.Images.Count} EOL imaj kuralı, {rules.SensitivePaths.Count} hassas yol");

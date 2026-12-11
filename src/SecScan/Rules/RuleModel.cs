@@ -12,6 +12,8 @@ public sealed class RulePack
 {
     public List<PatternRule> Rules { get; set; } = new();
     public List<TaintSink> Sinks { get; set; } = new();
+    /// <summary>Roslyn ile sözdizimi düzeyinde değerlendirilen metot/endpoint kuralları.</summary>
+    public List<MethodRule> MethodRules { get; set; } = new();
     public Dictionary<string, List<string>> Sanitizers { get; set; } = new();
     public Dictionary<string, List<string>> Validators { get; set; } = new();
     public List<string> Sources { get; set; } = new();
@@ -36,6 +38,9 @@ public abstract class RuleBase
     public string? Remediation { get; set; }
     public List<string> References { get; set; } = new();
     public bool Disabled { get; set; }
+
+    /// <summary>Kuralın yüklendiği YAML dosyası (rules test kapsam raporu için).</summary>
+    [YamlIgnore] public string? SourceFile { get; set; }
 
     [YamlIgnore] public Severity SeverityValue => SeverityParser.Parse(Severity);
     [YamlIgnore] public Confidence ConfidenceValue => SeverityParser.ParseConfidence(Confidence);
@@ -73,6 +78,51 @@ public sealed class TaintSink : RuleBase
     public string? Receiver { get; set; }
     /// <summary>Argument indexes to inspect. Empty = all arguments.</summary>
     public List<int> Args { get; set; } = new();
+}
+
+/// <summary>
+/// C# metotlarına Roslyn sözdizimi ağacı üzerinden uygulanan kural. Regex kuralından farkı: satır bölünmesi,
+/// araya giren yorum/öznitelik, biçim farkı sonucu etkilemez; öznitelik, parametre ve HTTP fiili ayrı ayrı görülür.
+/// Tüm koşullar (VE) sağlanırsa metodun imza satırında bulgu üretilir.
+/// </summary>
+public sealed class MethodRule : RuleBase
+{
+    public List<string> Files { get; set; } = new() { "**/*.cs" };
+    public List<string> ExcludeFiles { get; set; } = new();
+    /// <summary>action (varsayılan: controller'da public, static olmayan, [NonAction] olmayan) | controller | any</summary>
+    public string Scope { get; set; } = "action";
+    /// <summary>Metot adına uygulanan regex (kısmi eşleşme, büyük/küçük harf duyarsız).</summary>
+    public string? Name { get; set; }
+    /// <summary>Her girdi bir öznitelik adıyla tam eşleşmeli ("Attribute" eki ve namespace atılır). Liste VE, regex içi | VEYA.</summary>
+    public List<string> HasAttribute { get; set; } = new();
+    /// <summary>Bu regex'lerden birine uyan öznitelik varsa kural uygulanmaz.</summary>
+    public List<string> MissingAttribute { get; set; } = new();
+    /// <summary>Özniteliklerin aranacağı yer: method | class | both (varsayılan).</summary>
+    public string AttributeScope { get; set; } = "both";
+    /// <summary>Metodun kabul ettiği HTTP fiillerinden biri bu listede olmalı (GET, POST...). Fiil özniteliği yoksa her fiil kabul edilir;
+    /// Web API 2 (ApiController) metotlarında Get*/Post*... ad öneki, önek yoksa POST.</summary>
+    public List<string> HttpMethods { get; set; } = new();
+    /// <summary>Verilirse metodun en az bir parametresi tüm alt koşullara uymalı.</summary>
+    public ParameterMatch? Parameter { get; set; }
+    /// <summary>Metot gövdesinde (yorumlar hariç) hepsi bulunmalı.</summary>
+    public List<string> BodyContains { get; set; } = new();
+    /// <summary>Metot gövdesinde biri bulunursa kural uygulanmaz.</summary>
+    public List<string> BodyNotContains { get; set; } = new();
+
+    [YamlIgnore] public IEnumerable<string> AllRegexes =>
+        new[] { Name, Parameter?.Name, Parameter?.Type }.Where(x => x is not null).Select(x => x!)
+            .Concat(HasAttribute).Concat(MissingAttribute).Concat(BodyContains).Concat(BodyNotContains)
+            .Concat(Parameter?.HasAttribute ?? new()).Concat(Parameter?.MissingAttribute ?? new());
+}
+
+public sealed class ParameterMatch
+{
+    /// <summary>Parametre adına regex (kısmi; tam eşleşme için ^...$).</summary>
+    public string? Name { get; set; }
+    /// <summary>Parametre tipinin yazılışına regex (ör. ^string$).</summary>
+    public string? Type { get; set; }
+    public List<string> HasAttribute { get; set; } = new();
+    public List<string> MissingAttribute { get; set; } = new();
 }
 
 public sealed class EolPackage
@@ -125,6 +175,7 @@ public sealed class RuleSet
 {
     public List<PatternRule> Rules { get; } = new();
     public List<TaintSink> Sinks { get; } = new();
+    public List<MethodRule> MethodRules { get; } = new();
     public Dictionary<string, HashSet<string>> Sanitizers { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, HashSet<string>> Validators { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
@@ -178,9 +229,9 @@ public static class RuleLoader
         }
         if (pack is null) return "Dosya boş.";
 
-        var all = pack.Rules.Count + pack.Sinks.Count + pack.Dast.Count + pack.Packages.Count + pack.Frameworks.Count + pack.Images.Count
+        var all = pack.Rules.Count + pack.Sinks.Count + pack.MethodRules.Count + pack.Dast.Count + pack.Packages.Count + pack.Frameworks.Count + pack.Images.Count
                   + pack.Sanitizers.Count + pack.Validators.Count + pack.Sources.Count + pack.SensitivePaths.Count + pack.RemoteRulePacks.Count;
-        if (all == 0) return "Dosyada tanınan bir bölüm yok (rules, sinks, sanitizers, validators, sources, packages, frameworks, images, dast, sensitive-paths).";
+        if (all == 0) return "Dosyada tanınan bir bölüm yok (rules, method-rules, sinks, sanitizers, validators, sources, packages, frameworks, images, dast, sensitive-paths).";
 
         foreach (var r in pack.Rules)
         {
@@ -190,6 +241,19 @@ public static class RuleLoader
             {
                 try { _ = new System.Text.RegularExpressions.Regex(p); }
                 catch (ArgumentException ex) { return $"{r.Id}: geçersiz regex '{p}': {ex.Message}"; }
+            }
+        }
+        foreach (var m in pack.MethodRules)
+        {
+            if (string.IsNullOrWhiteSpace(m.Id)) return "Her method-rules girdisi için 'id' gerekli.";
+            if (m.Scope is not ("action" or "controller" or "any")) return $"{m.Id}: scope action|controller|any olmalı.";
+            if (m.AttributeScope is not ("method" or "class" or "both")) return $"{m.Id}: attribute-scope method|class|both olmalı.";
+            if (m.Name is null && m.HasAttribute.Count == 0 && m.Parameter is null && m.BodyContains.Count == 0 && m.HttpMethods.Count == 0)
+                return $"{m.Id}: en az bir koşul (name, has-attribute, http-methods, parameter, body-contains) gerekli.";
+            foreach (var p in m.AllRegexes)
+            {
+                try { _ = new System.Text.RegularExpressions.Regex(p); }
+                catch (ArgumentException ex) { return $"{m.Id}: geçersiz regex '{p}': {ex.Message}"; }
             }
         }
         foreach (var s in pack.Sinks)
@@ -222,6 +286,9 @@ public static class RuleLoader
         var set = new RuleSet();
         var rules = new Dictionary<string, PatternRule>(StringComparer.OrdinalIgnoreCase);
         var sinks = new Dictionary<string, TaintSink>(StringComparer.OrdinalIgnoreCase);
+        var methodRules = new Dictionary<string, MethodRule>(StringComparer.OrdinalIgnoreCase);
+        // Aynı id farklı bölümlerde (ör. önce rules, sonra method-rules) tanımlanırsa yalnız en son yüklenen kalır.
+        var lastKind = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var dast = new Dictionary<string, DastCheck>(StringComparer.OrdinalIgnoreCase);
         var packages = new Dictionary<string, EolPackage>(StringComparer.OrdinalIgnoreCase);
         var images = new Dictionary<string, EolImage>(StringComparer.OrdinalIgnoreCase);
@@ -230,6 +297,7 @@ public static class RuleLoader
         {
             var files = Directory.GetFiles(dir, "*.yaml", SearchOption.AllDirectories)
                 .Concat(Directory.GetFiles(dir, "*.yml", SearchOption.AllDirectories))
+                .Where(f => !IsInTestsFolder(dir, f))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
 
             foreach (var file in files)
@@ -247,8 +315,9 @@ public static class RuleLoader
                 if (pack is null) continue;
                 set.LoadedFiles.Add(file);
 
-                foreach (var r in pack.Rules) rules[r.Id] = r;
-                foreach (var s in pack.Sinks) sinks[s.Id] = s;
+                foreach (var r in pack.Rules) { r.SourceFile = file; rules[r.Id] = r; lastKind[r.Id] = "rule"; }
+                foreach (var s in pack.Sinks) { s.SourceFile = file; sinks[s.Id] = s; lastKind[s.Id] = "sink"; }
+                foreach (var m in pack.MethodRules) { m.SourceFile = file; methodRules[m.Id] = m; lastKind[m.Id] = "method"; }
                 foreach (var d in pack.Dast) dast[d.Id] = d;
                 foreach (var p in pack.Packages) packages[string.IsNullOrEmpty(p.Id) ? p.Name : p.Id] = p;
                 foreach (var (k, v) in pack.Sanitizers) Merge(set.Sanitizers, k, v);
@@ -261,13 +330,20 @@ public static class RuleLoader
             }
         }
 
-        set.Rules.AddRange(rules.Values.Where(r => !r.Disabled));
-        set.Sinks.AddRange(sinks.Values.Where(r => !r.Disabled));
+        set.Rules.AddRange(rules.Values.Where(r => !r.Disabled && lastKind[r.Id] == "rule"));
+        set.Sinks.AddRange(sinks.Values.Where(r => !r.Disabled && lastKind[r.Id] == "sink"));
+        set.MethodRules.AddRange(methodRules.Values.Where(r => !r.Disabled && lastKind[r.Id] == "method"));
         set.Dast.AddRange(dast.Values.Where(r => !r.Disabled));
         set.Packages.AddRange(packages.Values);
         set.Images.AddRange(images.Values);
         return set;
     }
+
+    /// <summary>Kural klasöründeki "tests" alt klasörleri kural testi örnekleridir (secscan rules test); kural olarak yüklenmez.</summary>
+    public static bool IsInTestsFolder(string ruleDir, string file) =>
+        Path.GetRelativePath(ruleDir, Path.GetDirectoryName(file)!)
+            .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .Any(s => s.Equals("tests", StringComparison.OrdinalIgnoreCase));
 
     private static void Merge(Dictionary<string, HashSet<string>> target, string key, IEnumerable<string> values)
     {
