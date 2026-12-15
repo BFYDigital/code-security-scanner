@@ -503,4 +503,25 @@ public sealed class RuleTests : IDisposable
         }
         Assert.Equal(severity, Assert.Single(findings).Severity);
     }
+
+    [Theory]
+    // Aynı adlı sabit başka bir sınıfta: bu metottaki değişken ya da parametre sabit sayılmaz.
+    [InlineData("public class Repo { public void M(dynamic db, string id) { var sql = \"DELETE FROM T WHERE Id=\" + id; db.Database.ExecuteSqlRaw(sql); } }", 1)]
+    [InlineData("public class Repo { public void M(dynamic db, string sql) { db.Database.ExecuteSqlRaw(sql); } }", 1)]
+    [InlineData("public class Repo { private string sql; public void M(dynamic db) { db.Database.ExecuteSqlRaw(sql); } }", 1)]
+    [InlineData("public class Repo { public void M(dynamic db, Request request) { db.Database.ExecuteSqlRaw(request.sql); } }", 1)]
+    [InlineData("public class Repo { public void M(dynamic db, string[] all) { foreach (var sql in all) db.Database.ExecuteSqlRaw(sql); } }", 1)]
+    [InlineData("public class Repo { const string sql = \"DELETE FROM T\"; public void M(dynamic db, string id) { var sql = \"X\" + id; db.Database.ExecuteSqlRaw(sql); } }", 1)]
+    // Gerçek sabitler sessiz kalır.
+    [InlineData("public class Repo { public void M(dynamic db) { const string sql = \"DELETE FROM T\"; db.Database.ExecuteSqlRaw(sql); } }", 0)]
+    [InlineData("public class Repo { public void M(dynamic db) { db.Database.ExecuteSqlRaw(Texts.sql); } }", 0)]
+    [InlineData("public class Repo : Texts { public void M(dynamic db) { db.Database.ExecuteSqlRaw(sql); } }", 0)]
+    [InlineData("using static App.Texts; public class Repo { public void M(dynamic db) { db.Database.ExecuteSqlRaw(sql); } }", 0)]
+    [InlineData("using Q = App.Texts; public class Repo { public void M(dynamic db) { db.Database.ExecuteSqlRaw(Q.sql); } }", 0)]
+    [InlineData("public partial class Repo { const string own = \"DELETE FROM T\"; } public partial class Repo { public void M(dynamic db) { db.Database.ExecuteSqlRaw(own); } }", 0)]
+    public void DynamicRawSql_ConstantOfSameNameElsewhere(string code, int expected) =>
+        Assert.Equal(expected, ScanFiles(
+                ("Texts.cs", "public class Texts { public const string sql = \"DELETE FROM U\"; }"),
+                ("Repo.cs", code))
+            .Count(f => f.RuleId == "CS-SQLI-004"));
 }

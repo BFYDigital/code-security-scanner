@@ -296,4 +296,64 @@ public sealed class ProjectIndexTests : IDisposable
         Assert.True(idx.IsInProject("P3/Sub/F10.cs"));
         Assert.True(sw.ElapsedMilliseconds < 3000, $"Build {sw.ElapsedMilliseconds} ms");
     }
+
+    [Fact]
+    public void Files_AreInStableOrder()
+    {
+        foreach (var f in new[] { "b/z.cs", "b/a.cs", "a/c.cs", "ab/d.cs", "B.cs", "a.cs" }) Write(f, "");
+        var files = new SourceFiles(_dir, Array.Empty<string>());
+        // Göreli '/' yoluna göre: Windows ve macOS'ta aynı sıra.
+        Assert.Equal(new[] { "B.cs", "a.cs", "a/c.cs", "ab/d.cs", "b/a.cs", "b/z.cs" }, files.Files.Select(files.Relative));
+    }
+
+    [Fact]
+    public void TwoCsprojsInOneFolder_FileCompiledByEither_IsInProject()
+    {
+        Write("App/App.csproj", Sdk("<Compile Remove=\"New/**\" />"));
+        Write("App/App2.csproj", Sdk("<Compile Remove=\"Old/**\" /><ProjectReference Include=\"../Core/Core.csproj\" />"));
+        Write("Core/Core.csproj", Sdk(""));
+        Write("App/New/A.cs", "class A{}");
+        Write("App/Old/B.cs", "class B{}");
+        Write("App/Program.cs", "class Program{}");
+        var idx = ProjectIndex.Build(new SourceFiles(_dir, Array.Empty<string>()));
+        Assert.True(idx.IsInProject("App/New/A.cs"));
+        Assert.True(idx.IsInProject("App/Old/B.cs"));
+        // Klasör tek proje olarak kalır; ikinci csproj'un referansları da sayılır.
+        var app = Assert.Single(idx.Projects, p => p.Dir == "App");
+        Assert.Equal("App/App.csproj", app.Id);
+        Assert.Equal(new[] { "Core/Core.csproj" }, app.References);
+    }
+
+    [Fact]
+    public void TwoCsprojsInOneFolder_FileRemovedFromBoth_IsNotInProject()
+    {
+        Write("App/App.csproj", Sdk("<Compile Remove=\"Old/**\" />"));
+        Write("App/App2.csproj", Sdk("<Compile Remove=\"Old/**\" />"));
+        Write("App/Old/B.cs", "class B{}");
+        Assert.False(ProjectIndex.Build(new SourceFiles(_dir, Array.Empty<string>())).IsInProject("App/Old/B.cs"));
+    }
+
+    [Fact]
+    public void ReferenceToSecondCsprojInFolder_ResolvesToFolderProject()
+    {
+        Write("App/App.csproj", Sdk(""));
+        Write("App/App2.csproj", Sdk(""));
+        Write("Web/Web.csproj", Sdk("<ProjectReference Include=\"../App/App2.csproj\" />"));
+        var idx = ProjectIndex.Build(new SourceFiles(_dir, Array.Empty<string>()));
+        Assert.Equal(new[] { "App/App.csproj" }, idx.Projects.Single(p => p.Dir == "Web").References);
+    }
+
+    [Theory]
+    [InlineData("<ItemGroup><Compile Remove=\"Win/**\" Condition=\"'$(OS)' != 'Windows_NT'\" /></ItemGroup>", true)]
+    [InlineData("<ItemGroup Condition=\"'$(Configuration)' == 'Debug'\"><Compile Remove=\"Win/**\" /></ItemGroup>", true)]
+    [InlineData("<Choose><When Condition=\"'$(X)' == '1'\"><ItemGroup><Compile Remove=\"Win/**\" /></ItemGroup></When></Choose>", true)]
+    [InlineData("<PropertyGroup Condition=\"'$(X)' == '1'\"><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>", true)]
+    [InlineData("<ItemGroup><Compile Remove=\"Win/**\" /></ItemGroup>", false)]
+    [InlineData("<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>", false)]
+    public void ConditionalExclusion_DoesNotTakeFileOutOfProject(string body, bool inProject)
+    {
+        Write("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">" + body + "</Project>");
+        Write("App/Win/A.cs", "class A{}");
+        Assert.Equal(inProject, ProjectIndex.Build(new SourceFiles(_dir, Array.Empty<string>())).IsInProject("App/Win/A.cs"));
+    }
 }

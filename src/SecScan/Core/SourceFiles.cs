@@ -50,7 +50,8 @@ public sealed class SourceFiles
         BuildOutputFiles = Directory.Exists(Root) ? TrackedBuildOutput().ToList() : new List<string>();
         // İzlenen kopyalar yalnız sır kurallarıyla taranır; normal listede ikinci kez yer almaz.
         var buildOutput = BuildOutputFiles.ToHashSet(StringComparer.Ordinal);
-        Files = Enumerate().Where(f => !buildOutput.Contains(f)).ToList();
+        // Diskten okunma sırası işletim sistemine göre değişir; göreli '/' yoluna göre sıralama her yerde aynı sonucu verir.
+        Files = Enumerate().Where(f => !buildOutput.Contains(f)).OrderBy(Relative, StringComparer.Ordinal).ToList();
     }
 
     private IEnumerable<string> TrackedBuildOutput()

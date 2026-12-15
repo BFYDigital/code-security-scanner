@@ -37,6 +37,8 @@ public sealed class ProjectIndex
     private readonly Dictionary<string, ProjectInfo> _csproj = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ProjectInfo> _folder = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ProjectInfo> _projects = new();
+    /// <summary>Aynı klasördeki diğer csproj yolları → klasörün projesi. Klasör tek proje sayılır; hepsinin derledikleri ve referansları birleşir.</summary>
+    private readonly Dictionary<string, ProjectInfo> _siblings = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<ProjectInfo> Projects => _projects;
 
@@ -52,7 +54,11 @@ public sealed class ProjectIndex
             var dir = DirOf(rel);
             if (name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             {
-                if (idx._csproj.ContainsKey(dir)) continue; // aynı klasörde birden çoksa ada göre ilki
+                if (idx._csproj.TryGetValue(dir, out var first)) // aynı klasörde birden çoksa kimlik ada göre ilkinindir
+                {
+                    idx._siblings[rel] = first;
+                    continue;
+                }
                 var p = new ProjectInfo { Id = rel, Name = name[..^".csproj".Length], Dir = dir, Kind = ProjectKind.Csproj };
                 idx._csproj[dir] = p;
                 idx._projects.Add(p);
@@ -109,46 +115,53 @@ public sealed class ProjectIndex
     {
         var rels = files.Files.Select(files.Relative).ToList();
         var csFiles = rels.Where(r => r.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
-        var specs = new Dictionary<string, CompileSpec>(StringComparer.OrdinalIgnoreCase);
+        var specs = new Dictionary<string, List<CompileSpec>>(StringComparer.OrdinalIgnoreCase);
+        var csprojs = _projects.Where(p => p.Kind == ProjectKind.Csproj).Select(p => (Project: p, File: p.Id))
+            .Concat(_siblings.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase).Select(s => (Project: s.Value, File: s.Key))).ToList();
 
-        foreach (var p in _projects.Where(p => p.Kind == ProjectKind.Csproj))
+        foreach (var (p, file) in csprojs)
         {
             var spec = new CompileSpec { SdkDefaults = true };
-            specs[p.Id] = spec;
+            if (!specs.TryGetValue(p.Id, out var own)) specs[p.Id] = own = new List<CompileSpec>();
+            own.Add(spec);
             XDocument doc;
             try
             {
-                doc = XDocument.Parse(files.Read(Path.Combine(files.Root, p.Id)));
+                doc = XDocument.Parse(files.Read(Path.Combine(files.Root, file)));
             }
             catch (XmlException ex)
             {
-                Log.Warn($"{p.Id} okunamadı ({ex.Message.Split('\n')[0]}); klasör projesi gibi ele alınıyor.");
+                Log.Warn($"{file} okunamadı ({ex.Message.Split('\n')[0]}); klasör projesi gibi ele alınıyor.");
                 p.SdkStyle = true;
                 continue;
             }
             if (doc.Root is null || doc.Root.Name.LocalName != "Project")
             {
-                Log.Warn($"{p.Id} okunamadı (kök öğe Project değil); klasör projesi gibi ele alınıyor.");
+                Log.Warn($"{file} okunamadı (kök öğe Project değil); klasör projesi gibi ele alınıyor.");
                 p.SdkStyle = true;
                 continue;
             }
 
             var all = doc.Descendants().ToList();
             bool Is(XElement e, string n) => e.Name.LocalName == n;
-            p.SdkStyle = doc.Root.Attribute("Sdk") is not null || all.Any(e => Is(e, "Sdk") || (Is(e, "Import") && e.Attribute("Sdk") is not null));
-            p.IsTestProject =
+            var sdkStyle = doc.Root.Attribute("Sdk") is not null || all.Any(e => Is(e, "Sdk") || (Is(e, "Import") && e.Attribute("Sdk") is not null));
+            p.SdkStyle |= sdkStyle;
+            var isTest =
                 all.Any(e => Is(e, "IsTestProject") && e.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)) ||
                 all.Any(e => Is(e, "PackageReference") && string.Equals((string?)e.Attribute("Include"), "Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase));
-            var defaultsOff = all.Any(e => Is(e, "EnableDefaultCompileItems") && e.Value.Trim().Equals("false", StringComparison.OrdinalIgnoreCase));
-            spec.SdkDefaults = p.SdkStyle && !defaultsOff;
+            p.IsTestProject = own.Count == 1 ? isTest : p.IsTestProject && isTest;
+            // Koşullu dışlama bazı derlemelerde uygulanmaz; koşul değerlendirilmediğinden dosya derleniyor sayılır (önemi düşürülmez).
+            var defaultsOff = all.Any(e => Is(e, "EnableDefaultCompileItems") && !IsConditional(e) && e.Value.Trim().Equals("false", StringComparison.OrdinalIgnoreCase));
+            spec.SdkDefaults = sdkStyle && !defaultsOff;
 
             foreach (var e in all.Where(e => Is(e, "ProjectReference")))
             {
                 var inc = (string?)e.Attribute("Include");
                 if (string.IsNullOrWhiteSpace(inc)) continue;
                 var target = Resolve(p.Dir, inc);
-                if (target is not null && _csproj.Values.FirstOrDefault(c => c.Id.Equals(target, StringComparison.OrdinalIgnoreCase)) is { } t
-                    && !p.References.Contains(t.Id))
+                if (target is null) continue;
+                var t = _siblings.GetValueOrDefault(target) ?? _csproj.Values.FirstOrDefault(c => c.Id.Equals(target, StringComparison.OrdinalIgnoreCase));
+                if (t is not null && t != p && !p.References.Contains(t.Id))
                     p.References.Add(t.Id);
             }
             foreach (var e in all.Where(e => Is(e, "Compile")))
@@ -160,7 +173,7 @@ public sealed class ProjectIndex
                         if (Resolve(p.Dir, part.Trim()) is { } r) { CompileSpec.Add(r, spec.IncludeExact, spec.IncludeGlobs); if (r.IndexOfAny(new[] { '*', '?' }) >= 0) spec.IncludeGlobSrc.Add(r); }
                 }
                 var rem = (string?)e.Attribute("Remove");
-                if (!string.IsNullOrWhiteSpace(rem))
+                if (!string.IsNullOrWhiteSpace(rem) && !IsConditional(e))
                 {
                     foreach (var part in rem.Split(';', StringSplitOptions.RemoveEmptyEntries))
                         if (Resolve(p.Dir, part.Trim()) is { } r) CompileSpec.Add(r, spec.RemoveExact, spec.RemoveGlobs);
@@ -172,16 +185,18 @@ public sealed class ProjectIndex
         var csSet = new HashSet<string>(csFiles, StringComparer.OrdinalIgnoreCase);
         foreach (var p in _projects.Where(p => p.Kind == ProjectKind.Csproj).OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
         {
-            var spec = specs[p.Id];
             var linked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var e in spec.IncludeExact)
-                if (!IsUnder(e, p.Dir) && csSet.Contains(e)) linked.Add(e);
-            for (var gi = 0; gi < spec.IncludeGlobs.Count; gi++)
+            foreach (var spec in specs[p.Id])
             {
-                if (IsUnder(spec.IncludeGlobSrc[gi], p.Dir)) continue; // yalnız klasör içini eşleyebilir
-                var g = spec.IncludeGlobs[gi];
-                foreach (var f in csFiles)
-                    if (!IsUnder(f, p.Dir) && g.IsMatch(f)) linked.Add(f);
+                foreach (var e in spec.IncludeExact)
+                    if (!IsUnder(e, p.Dir) && csSet.Contains(e)) linked.Add(e);
+                for (var gi = 0; gi < spec.IncludeGlobs.Count; gi++)
+                {
+                    if (IsUnder(spec.IncludeGlobSrc[gi], p.Dir)) continue; // yalnız klasör içini eşleyebilir
+                    var g = spec.IncludeGlobs[gi];
+                    foreach (var f in csFiles)
+                        if (!IsUnder(f, p.Dir) && g.IsMatch(f)) linked.Add(f);
+                }
             }
             foreach (var f in linked.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
@@ -198,12 +213,9 @@ public sealed class ProjectIndex
             bool inProj;
             if (owner is null) inProj = true; // csproj yok: değerlendirilecek bir şey yok
             else
-            {
-                var spec = specs[owner.Id];
-                inProj = spec.SdkDefaults
+                inProj = specs[owner.Id].Any(spec => spec.SdkDefaults
                     ? !spec.Removes(f) || spec.Includes(f)
-                    : spec.Includes(f);
-            }
+                    : spec.Includes(f));
             _inProject[f] = inProj || _linkers.ContainsKey(f);
             if (owner is not null && !inProj) _containerNot.Add(f);
             if (!_inProject[f] && owner is not null) owner.NotInProjectFiles++;
@@ -220,6 +232,10 @@ public sealed class ProjectIndex
         foreach (var p in _projects) p.HasEntryPoint = entryOwners.Contains(p.Id);
         AssignRoles(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
     }
+
+    /// <summary>Öğe ya da üstündeki bir grup yalnız bazı derlemelerde geçerli mi (Condition, Choose/Otherwise, Target içi).</summary>
+    private static bool IsConditional(XElement e) =>
+        e.AncestorsAndSelf().Any(a => !string.IsNullOrWhiteSpace((string?)a.Attribute("Condition")) || a.Name.LocalName is "Otherwise" or "Target");
 
     private readonly HashSet<string> _containerNot = new(StringComparer.OrdinalIgnoreCase);
 
