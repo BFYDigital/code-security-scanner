@@ -34,8 +34,9 @@ public sealed class CustomAuthFilters
     public bool Recognizes(string typeName, SyntaxNode at)
     {
         var name = Simple(typeName);
-        var found = _resolver.Resolve(name, at);
-        if (found.Count == 0) found = _resolver.Resolve(name + "Attribute", at);
+        // [Page] means PageAttribute even when a plain class named Page is in scope.
+        var found = _resolver.Resolve(name + "Attribute", at);
+        if (found.Count == 0) found = _resolver.Resolve(name, at);
         return found.Count > 0 && found.All(IsAuthFilter);
     }
 

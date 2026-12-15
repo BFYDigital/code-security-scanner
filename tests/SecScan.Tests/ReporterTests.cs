@@ -433,4 +433,12 @@ public sealed class ReporterTests
         var g = root.GetProperty("Groups").EnumerateArray().Single(x => x.GetProperty("RuleId").GetString() == "R1");
         Assert.Equal(1, g.GetProperty("UnusedCount").GetInt32());
     }
+
+    [Fact]
+    public void Html_HeaderMetaKeepsHeaderColour()
+    {
+        var html = Reporter.Html(FullModel());
+        // The cards' grey .meta colour must not reach the header, whose background is dark.
+        Assert.Matches(@"header \.meta\{[^}]*color:inherit", html);
+    }
 }

@@ -542,7 +542,7 @@ public static class Reporter
 :root{--c:#b00020;--h:#e65100;--m:#f9a825;--l:#1565c0;--i:#607d8b}
 body{font-family:Segoe UI,system-ui,sans-serif;margin:0;background:#f5f6f8;color:#1d1d1f}
 header{background:#14213d;color:#fff;padding:20px 32px}header h1{margin:0 0 6px;font-size:22px}
-header .meta{opacity:.8;font-size:13px}
+header .meta{color:inherit;opacity:.8;font-size:13px}
 main{padding:20px 32px}
 .cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 .card{background:#fff;border-radius:8px;padding:12px 18px;min-width:110px;box-shadow:0 1px 3px #0002;cursor:pointer;border-top:4px solid #999;user-select:none}

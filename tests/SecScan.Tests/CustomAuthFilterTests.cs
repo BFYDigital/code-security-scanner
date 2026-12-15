@@ -135,4 +135,14 @@ public sealed class CustomAuthFilterTests : IDisposable
         Write("A/PageController.cs", Ctl("Page", "[Auth]"));
         Assert.Equal("filter:Auth", AuthOf(await Scan(), "Page"));
     }
+
+    [Fact]
+    public async Task AttributeSuffixWins_OverSameNamedPlainClass()
+    {
+        App("A");
+        Write("A/Page.cs", "public class Page { public int Id { get; set; } }");
+        Write("A/PageAttribute.cs", Rejecting.Replace("class Auth", "class PageAttribute"));
+        Write("A/ItemController.cs", Ctl("Item", "[Page]"));
+        Assert.Equal("filter:Page", AuthOf(await Scan(), "Item"));
+    }
 }

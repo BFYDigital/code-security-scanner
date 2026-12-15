@@ -255,6 +255,12 @@ public sealed class ProjectIndex
 
     private void AssignRoles(HashSet<string> controllerProjects)
     {
+        // Controller'ları ayrı bir kütüphanede duran ana proje de uygulamadır. Başka bir uygulamaya referans veren
+        // araç/işçi projesi sayılmaz: oradaki controller'lar kendi giriş noktası olan projeye aittir.
+        bool HostsControllers(ProjectInfo p) => controllerProjects.Contains(p.Id)
+            || Closure(p.Id).Any(id => controllerProjects.Contains(id)
+                && _projects.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) is { HasEntryPoint: false, IsTestProject: false });
+
         foreach (var p in _projects)
         {
             p.Role = p.Kind switch
@@ -262,7 +268,7 @@ public sealed class ProjectIndex
                 ProjectKind.WebConfig or ProjectKind.PackageJson => ProjectRole.Application,
                 ProjectKind.Root => ProjectRole.Library,
                 _ when p.IsTestProject => ProjectRole.Test,
-                _ when p.HasEntryPoint && controllerProjects.Contains(p.Id) => ProjectRole.Application,
+                _ when p.HasEntryPoint && HostsControllers(p) => ProjectRole.Application,
                 _ => ProjectRole.Library
             };
             p.UsingApplications.Clear();
@@ -275,7 +281,7 @@ public sealed class ProjectIndex
         // Klasör projeleri (Web.config / package.json) kendi kapanışlarını yalnız kendileri sayar.
     }
 
-    /// <summary>Rolleri belirler: controller + giriş noktası olan csproj uygulamadır.</summary>
+    /// <summary>Rolleri belirler: giriş noktası olan ve controller'ları kendisinde ya da referans verdiği kütüphanede bulunan csproj uygulamadır.</summary>
     public void ClassifyRoles(CSharpProject cs)
     {
         var controllerProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

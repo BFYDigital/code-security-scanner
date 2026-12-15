@@ -345,4 +345,33 @@ public sealed class ProjectModelTests : IDisposable
         Assert.Equal("L/L.csproj", i.Project);
         Assert.Equal("L/L.csproj", o.Project);
     }
+
+    private const string EntryPoint = "class Program{ static void Main(){} }";
+
+    [Fact]
+    public void HostWithControllersInReferencedLibrary_IsApplication()
+    {
+        Write("Host/Host.csproj", Sdk("../Ctl/Ctl.csproj"));
+        Write("Host/Program.cs", EntryPoint);
+        Write("Host/Startup.cs", "class Startup{ void M(O o){ o.FallbackPolicy = P; } }");
+        Write("Ctl/Ctl.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
+        Write("Ctl/HomeController.cs", Ctl("Home"));
+        var (cs, index, auth) = Run();
+        Assert.Equal(ProjectRole.Application, index.Projects.Single(p => p.Id == "Host/Host.csproj").Role);
+        Assert.Equal(new[] { "Host/Host.csproj" }, index.Projects.Single(p => p.Id == "Ctl/Ctl.csproj").UsingApplications);
+        Assert.True(GlobalAuthDetector.Predicate(cs, index, auth)("Ctl/HomeController.cs"));
+    }
+
+    [Fact]
+    public void ToolReferencingAWebApplication_IsNotApplication()
+    {
+        Write("Web/Web.csproj", Sdk());
+        Write("Web/Program.cs", EntryPoint);
+        Write("Web/HomeController.cs", Ctl("Home"));
+        Write("Tool/Tool.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../Web/Web.csproj\" /></ItemGroup></Project>");
+        Write("Tool/Program.cs", EntryPoint);
+        var (_, index, _) = Run();
+        Assert.Equal(ProjectRole.Library, index.Projects.Single(p => p.Id == "Tool/Tool.csproj").Role);
+        Assert.Equal(new[] { "Web/Web.csproj" }, index.Projects.Single(p => p.Id == "Web/Web.csproj").UsingApplications);
+    }
 }
