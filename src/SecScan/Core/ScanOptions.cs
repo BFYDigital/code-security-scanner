@@ -22,6 +22,8 @@ public sealed class ScanOptions
     public string OutputDir { get; set; } = "secscan-report";
     public HashSet<string> Formats { get; set; } = new(StringComparer.OrdinalIgnoreCase) { "html", "md" };
     public List<string> ExtraRuleDirs { get; } = new();
+    /// <summary>Kullanıcının uygulama verisi klasöründeki kuralları yükleme (testler ve kabul ölçümü için yalıtım).</summary>
+    public bool IgnoreUserRules { get; set; }
     public List<string> Excludes { get; } = new();
     public Severity MinSeverity { get; set; } = Severity.Info;
     public Severity? FailOn { get; set; }

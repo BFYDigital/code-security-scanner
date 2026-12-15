@@ -1,0 +1,306 @@
+{
+  "Source": "golden",
+  "Target": null,
+  "StartedAt": "<TARİH>",
+  "DurationSeconds": 0,
+  "Summary": {
+    "Info": 0,
+    "Low": 0,
+    "Medium": 6,
+    "High": 4,
+    "Critical": 2
+  },
+  "Findings": [
+    {
+      "RuleId": "CFG-SECRET-001",
+      "Title": "Konfigürasyonda düz metin parola (connection string)",
+      "Severity": "Critical",
+      "Confidence": "High",
+      "Category": "CONFIG",
+      "File": "Api/appsettings.json",
+      "Line": 3,
+      "Snippet": "\"Default\": \"Server=db01.demo-corp.example;Database=Demo;User Id=demo_app;Password=****;\"",
+      "Message": "Veritabanı parolası kaynak kontrolündeki konfigürasyon dosyasında düz metin olarak duruyor.",
+      "Remediation": "Parolayı ortam değişkeni / Key Vault / user-secrets'a taşıyın, repo geçmişinden temizleyip parolayı değiştirin.",
+      "Cwe": "CWE-256",
+      "Owasp": "A07:2021 Identification and Authentication Failures",
+      "References": [],
+      "Tags": [],
+      "Location": "Api/appsettings.json:3",
+      "Fingerprint": "CFG-SECRET-001|Api/appsettings.json|3|Veritabanı parolası kaynak kontrolündeki konfigürasyon dosyasında düz metin olarak duruyor."
+    },
+    {
+      "RuleId": "CS-UPLOAD-001",
+      "Title": "Kısıtlanmamış dosya yükleme",
+      "Severity": "Critical",
+      "Confidence": "Medium",
+      "Category": "SAST",
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 16,
+      "Snippet": "file.CopyTo(stream);",
+      "Message": "Yüklenen dosya diske yazılıyor ancak bu metotta uzantı/whitelist kontrolü görünmüyor. .aspx/.html/.svg gibi çalıştırılabilir veya XSS içeren dosyalar yüklenebilir.",
+      "Remediation": "Uzantıyı whitelist ile doğrulayın, dosya imzasını (magic bytes) kontrol edin, dosya adını sunucuda üretin (Guid), Path.GetFileName ile yol bileşenlerini atın, yükleme klasöründe script çalıştırmayı kapatın ve boyut sınırı koyun.",
+      "Cwe": "CWE-434",
+      "Owasp": "A04:2021 Insecure Design",
+      "References": [
+        "https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html"
+      ],
+      "Tags": [],
+      "Location": "Api/Controllers/FilesController.cs:16",
+      "Fingerprint": "CS-UPLOAD-001|Api/Controllers/FilesController.cs|16|Yüklenen dosya diske yazılıyor ancak bu metotta uzantı/whitelist kontrolü görünmüyor. .aspx/.html/.svg gibi çalıştırılabilir veya XSS içeren dosyalar yüklenebilir."
+    },
+    {
+      "RuleId": "CS-AUTH-001",
+      "Title": "Yetkilendirmesiz endpoint",
+      "Severity": "High",
+      "Confidence": "High",
+      "Category": "SAST",
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 11,
+      "Snippet": "Upload(IFormFile file)",
+      "Message": "POST /api/files/upload hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
+      "Remediation": "Controller veya action seviyesine [Authorize(\"Permissions:...\")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.",
+      "Cwe": "CWE-306",
+      "Owasp": "A01:2021 Broken Access Control",
+      "References": [
+        "https://learn.microsoft.com/aspnet/core/security/authorization/simple"
+      ],
+      "Tags": [],
+      "Location": "Api/Controllers/FilesController.cs:11",
+      "Fingerprint": "CS-AUTH-001|Api/Controllers/FilesController.cs|11|POST /api/files/upload hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir."
+    },
+    {
+      "RuleId": "CS-AUTH-001",
+      "Title": "Yetkilendirmesiz endpoint",
+      "Severity": "High",
+      "Confidence": "High",
+      "Category": "SAST",
+      "File": "Legacy/Controllers/HomeController.cs",
+      "Line": 7,
+      "Snippet": "Save(string name)",
+      "Message": "POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
+      "Remediation": "Controller veya action seviyesine [Authorize(\"Permissions:...\")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.",
+      "Cwe": "CWE-306",
+      "Owasp": "A01:2021 Broken Access Control",
+      "References": [
+        "https://learn.microsoft.com/aspnet/core/security/authorization/simple"
+      ],
+      "Tags": [],
+      "Location": "Legacy/Controllers/HomeController.cs:7",
+      "Fingerprint": "CS-AUTH-001|Legacy/Controllers/HomeController.cs|7|POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir."
+    },
+    {
+      "RuleId": "CS-AUTH-001",
+      "Title": "Yetkilendirmesiz endpoint",
+      "Severity": "High",
+      "Confidence": "High",
+      "Category": "SAST",
+      "File": "Legacy/Old/Unused.cs",
+      "Line": 7,
+      "Snippet": "Remove(int id)",
+      "Message": "POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
+      "Remediation": "Controller veya action seviyesine [Authorize(\"Permissions:...\")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.",
+      "Cwe": "CWE-306",
+      "Owasp": "A01:2021 Broken Access Control",
+      "References": [
+        "https://learn.microsoft.com/aspnet/core/security/authorization/simple"
+      ],
+      "Tags": [],
+      "Location": "Legacy/Old/Unused.cs:7",
+      "Fingerprint": "CS-AUTH-001|Legacy/Old/Unused.cs|7|POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir."
+    },
+    {
+      "RuleId": "CS-SQLI-001",
+      "Title": "SQL Injection: SQL metni string birleştirme ile oluşturuluyor",
+      "Severity": "High",
+      "Confidence": "Medium",
+      "Category": "SAST",
+      "File": "Core/Data/Repo.cs",
+      "Line": 14,
+      "Snippet": "var query = \"SELECT * FROM Users WHERE Name = '\" + userName + \"'\";",
+      "Message": "Kaçışsız değer(ler) SQL string literal'i içine ('...') yerleştiriliyor: 'userName'. Değer içinde ' karakteri sorguyu kırar ve keyfi SQL çalıştırılabilir.",
+      "Remediation": "Parametreli sorgu kullanın (SqlCommand.Parameters / EF Core FromSqlInterpolated / ExecuteSqlInterpolated). Script üretmek zorunluysa tüm string değerleri tek bir kaçış fonksiyonundan geçirin (' -> '') ve sayısal alanları tip güvenli biçimde yazın.",
+      "Cwe": "CWE-89",
+      "Owasp": "A03:2021 Injection",
+      "References": [
+        "https://owasp.org/www-community/attacks/SQL_Injection",
+        "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+      ],
+      "Tags": [],
+      "Location": "Core/Data/Repo.cs:14",
+      "Fingerprint": "CS-SQLI-001|Core/Data/Repo.cs|14|Kaçışsız değer(ler) SQL string literal'i içine ('...') yerleştiriliyor: 'userName'. Değer içinde ' karakteri sorguyu kırar ve keyfi SQL çalıştırılabilir."
+    },
+    {
+      "RuleId": "CS-AUTH-001",
+      "Title": "Yetkilendirmesiz endpoint",
+      "Severity": "Medium",
+      "Confidence": "High",
+      "Category": "SAST",
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 20,
+      "Snippet": "Get(string apiKey)",
+      "Message": "GET /api/files hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
+      "Remediation": "Controller veya action seviyesine [Authorize(\"Permissions:...\")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.",
+      "Cwe": "CWE-306",
+      "Owasp": "A01:2021 Broken Access Control",
+      "References": [
+        "https://learn.microsoft.com/aspnet/core/security/authorization/simple"
+      ],
+      "Tags": [],
+      "Location": "Api/Controllers/FilesController.cs:20",
+      "Fingerprint": "CS-AUTH-001|Api/Controllers/FilesController.cs|20|GET /api/files hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir."
+    },
+    {
+      "RuleId": "CS-ERR-002",
+      "Title": "Geliştirici hata sayfası koşulsuz açık",
+      "Severity": "Medium",
+      "Confidence": "High",
+      "Category": "SAST",
+      "File": "Api/Program.cs",
+      "Line": 7,
+      "Snippet": "app.UseDeveloperExceptionPage();",
+      "Message": "UseDeveloperExceptionPage() ortam koşulu olmadan çağrılıyor; üretimde stack trace, kaynak kod parçaları ve sunucu yolları gösterilir.",
+      "Remediation": "Çağrıyı if (env.IsDevelopment()) bloğunun içine alın.",
+      "Cwe": "CWE-489",
+      "Owasp": "A05:2021 Security Misconfiguration",
+      "References": [],
+      "Tags": [],
+      "Location": "Api/Program.cs:7",
+      "Fingerprint": "CS-ERR-002|Api/Program.cs|7|UseDeveloperExceptionPage() ortam koşulu olmadan çağrılıyor; üretimde stack trace, kaynak kod parçaları ve sunucu yolları gösterilir."
+    },
+    {
+      "RuleId": "CFG-ERR-001",
+      "Title": "Ayrıntılı hata gösterimi açık",
+      "Severity": "Medium",
+      "Confidence": "Medium",
+      "Category": "CONFIG",
+      "File": "Legacy/Web.config",
+      "Line": 4,
+      "Snippet": "<customErrors mode=\"Off\" />",
+      "Message": "Hata ayrıntıları kullanıcıya gösterilebilir.",
+      "Remediation": "Üretimde ayrıntılı hataları kapatın.",
+      "Cwe": "CWE-209",
+      "Owasp": "A05:2021 Security Misconfiguration",
+      "References": [],
+      "Tags": [],
+      "Location": "Legacy/Web.config:4",
+      "Fingerprint": "CFG-ERR-001|Legacy/Web.config|4|Hata ayrıntıları kullanıcıya gösterilebilir."
+    },
+    {
+      "RuleId": "CS-AUTH-QS-001",
+      "Title": "Gizli bilgi query string'de",
+      "Severity": "Medium",
+      "Confidence": "Medium",
+      "Category": "SAST",
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 20,
+      "Snippet": "Get(string apiKey)",
+      "Message": "/api/files 'apiKey' parametresini query string'den alıyor; gizli bilgi query string'de olduğunda sunucu ve proxy log'larına, tarayıcı geçmişine düşer.",
+      "Remediation": "Değeri bir HTTP başlığına (ör. X-Api-Token) taşıyın ve [FromHeader] ile okuyun; anahtarı düzenli değiştirin.",
+      "Cwe": "CWE-598",
+      "Owasp": "A01:2021 Broken Access Control",
+      "References": [
+        "https://learn.microsoft.com/aspnet/core/security/authorization/simple"
+      ],
+      "Tags": [],
+      "Location": "Api/Controllers/FilesController.cs:20",
+      "Fingerprint": "CS-AUTH-QS-001|Api/Controllers/FilesController.cs|20|/api/files 'apiKey' parametresini query string'den alıyor; gizli bilgi query string'de olduğunda sunucu ve proxy log'larına, tarayıcı geçmişine düşer."
+    },
+    {
+      "RuleId": "CS-SWAGGER-001",
+      "Title": "Swagger koşulsuz yayında",
+      "Severity": "Medium",
+      "Confidence": "Medium",
+      "Category": "SAST",
+      "File": "Api/Program.cs",
+      "Line": 6,
+      "Snippet": "app.UseSwagger();",
+      "Message": "Swagger ortam koşulu olmadan açılıyor; API'nin tüm uçları ve modelleri üretimde dışarıya haritalanır.",
+      "Remediation": "Swagger'ı yalnız geliştirme/test ortamında (env.IsDevelopment()) açın veya yetkilendirme arkasına alın.",
+      "Cwe": "CWE-200",
+      "Owasp": "A05:2021 Security Misconfiguration",
+      "References": [],
+      "Tags": [],
+      "Location": "Api/Program.cs:6",
+      "Fingerprint": "CS-SWAGGER-001|Api/Program.cs|6|Swagger ortam koşulu olmadan açılıyor; API'nin tüm uçları ve modelleri üretimde dışarıya haritalanır."
+    },
+    {
+      "RuleId": "CS-SQLI-004",
+      "Title": "Dinamik ham SQL",
+      "Severity": "Medium",
+      "Confidence": "Low",
+      "Category": "SAST",
+      "File": "Core/Data/Repo.cs",
+      "Line": 9,
+      "Snippet": "_db.Database.ExecuteSqlRaw(sql);",
+      "Message": "ExecuteSqlRaw sabit olmayan bir SQL metniyle çağrılıyor ('sql'). Metnin kaynağı izlenemedi; kullanıcı girdisi içeriyorsa SQL Injection'a açıktır.",
+      "Remediation": "SQL metnini sabit tutun ve değerleri parametre olarak geçin (FromSqlInterpolated/ExecuteSqlInterpolated veya SqlParameter). Metin güvenilir bir kaynaktan geliyorsa (ör. sürüm betiği) satıra gerekçeli bir bastırma ekleyin.",
+      "Cwe": "CWE-89",
+      "Owasp": "A03:2021 Injection",
+      "References": [
+        "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+      ],
+      "Tags": [],
+      "Location": "Core/Data/Repo.cs:9",
+      "Fingerprint": "CS-SQLI-004|Core/Data/Repo.cs|9|ExecuteSqlRaw sabit olmayan bir SQL metniyle çağrılıyor ('sql'). Metnin kaynağı izlenemedi; kullanıcı girdisi içeriyorsa SQL Injection'a açıktır."
+    }
+  ],
+  "Endpoints": [
+    {
+      "Controller": "FilesController",
+      "Action": "Upload",
+      "HttpMethod": "POST",
+      "Route": "api/files/upload",
+      "Auth": "anonymous",
+      "AuthCommentedOut": false,
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 11,
+      "Parameters": [
+        "IFormFile file"
+      ],
+      "RequiresAuth": false
+    },
+    {
+      "Controller": "FilesController",
+      "Action": "Get",
+      "HttpMethod": "GET",
+      "Route": "api/files",
+      "Auth": "anonymous",
+      "AuthCommentedOut": false,
+      "File": "Api/Controllers/FilesController.cs",
+      "Line": 20,
+      "Parameters": [
+        "string apiKey"
+      ],
+      "RequiresAuth": false
+    },
+    {
+      "Controller": "HomeController",
+      "Action": "Save",
+      "HttpMethod": "POST",
+      "Route": "",
+      "Auth": "anonymous",
+      "AuthCommentedOut": false,
+      "File": "Legacy/Controllers/HomeController.cs",
+      "Line": 7,
+      "Parameters": [
+        "string name"
+      ],
+      "RequiresAuth": false
+    },
+    {
+      "Controller": "UnusedController",
+      "Action": "Remove",
+      "HttpMethod": "POST",
+      "Route": "",
+      "Auth": "anonymous",
+      "AuthCommentedOut": false,
+      "File": "Legacy/Old/Unused.cs",
+      "Line": 7,
+      "Parameters": [
+        "int id"
+      ],
+      "RequiresAuth": false
+    }
+  ]
+}

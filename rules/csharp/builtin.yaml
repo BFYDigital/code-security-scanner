@@ -1,0 +1,162 @@
+# Yerleşik Roslyn analizörlerinin (src/SecScan/Analyzers) kimlik başına sabit metinleri.
+# Önem derecesi (severity) burada yazılmaz; analizör bulguya göre belirler.
+# Ekip kendi .secscan/rules/*.yaml dosyasında aynı id ile yalnız değiştirmek istediği alanı yazabilir.
+
+builtin:
+  - id: CS-AUTH-001
+    title: Yetkilendirmesiz endpoint
+    description: Bu uç noktaya giriş yapmadan, kimseyle sınırlanmadan erişilebiliyor.
+    impact: Dışarıdan herhangi biri bu işlemi çağırabilir; veri okuyabilir veya değiştirebilir.
+    remediation: 'Controller veya action seviyesine [Authorize("Permissions:...")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.'
+    cwe: CWE-306
+    owasp: A01:2021 Broken Access Control
+    references:
+      - https://learn.microsoft.com/aspnet/core/security/authorization/simple
+
+  - id: CS-AUTH-002
+    title: Yetki (permission) kontrolü olmayan işlem
+    description: Uç nokta yalnızca oturum açmış olmayı şart koşuyor; hangi kullanıcının bu işlemi yapabileceği ayrıca denetlenmiyor.
+    impact: Oturumu olan her kullanıcı, yetkisi olmadığı işlemi de yapabilir.
+    remediation: 'İşleme özel bir politika/rol tanımlayın (örn. [Authorize("Permissions:XXX")]). Sunucular arası çağrılar için ayrı bir servis kimliği/rolü kullanın.'
+    cwe: CWE-285
+    owasp: A01:2021 Broken Access Control
+    references:
+      - https://learn.microsoft.com/aspnet/core/security/authorization/simple
+
+  - id: CS-AUTH-003
+    title: Anonim durum değiştiren endpoint
+    description: Veriyi değiştiren bir uç nokta bilerek herkese açık bırakılmış.
+    impact: Giriş veya sağlık kontrolü gibi bilinçli bir uç değilse, kötüye kullanım ve yoğun istek saldırılarına açıktır.
+    remediation: Anonim erişimin gerekli olduğunu doğrulayın; rate limit ve girdi doğrulaması uygulayın.
+    cwe: CWE-306
+    owasp: A01:2021 Broken Access Control
+    references:
+      - https://learn.microsoft.com/aspnet/core/security/authorization/simple
+
+  - id: CS-AUTH-QS-001
+    title: Gizli bilgi query string'de
+    description: Anahtar, token veya parola gibi bir değer adres satırında (query string) taşınıyor.
+    impact: Değer sunucu ve ara sunucu kayıtlarına, tarayıcı geçmişine ve yönlendirme başlıklarına düşer; oradan okunabilir.
+    remediation: Değeri bir HTTP başlığına (ör. X-Api-Token) taşıyın ve [FromHeader] ile okuyun; anahtarı düzenli değiştirin.
+    caution: Eski query parametresini kullanan istemciler güncellenene kadar bir süre başlıkla birlikte kabul edin; sonra kapatın. Zaten kayıtlara düşmüş anahtarı da değiştirin.
+    cwe: CWE-598
+    owasp: A01:2021 Broken Access Control
+    references:
+      - https://learn.microsoft.com/aspnet/core/security/authorization/simple
+
+  - id: CS-SQLI-001
+    title: 'SQL Injection: SQL metni string birleştirme ile oluşturuluyor'
+    description: SQL sorgusu, değerler metne eklenerek oluşturuluyor; değerler sorguya parametre olarak geçmiyor.
+    impact: Saldırgan girdiye SQL parçası yazarak sorguyu değiştirebilir; veriyi okuyabilir, değiştirebilir veya silebilir.
+    remediation: "Parametreli sorgu kullanın (SqlCommand.Parameters / EF Core FromSqlInterpolated / ExecuteSqlInterpolated). Script üretmek zorunluysa tüm string değerleri tek bir kaçış fonksiyonundan geçirin (' -> '') ve sayısal alanları tip güvenli biçimde yazın."
+    caution: SQL Server'da tek sorguda en fazla 2100 parametre kullanılabilir. Çok elemanlı IN listelerini parçalara bölün veya tablo değerli parametre kullanın.
+    cwe: CWE-89
+    owasp: A03:2021 Injection
+    references:
+      - https://owasp.org/www-community/attacks/SQL_Injection
+      - https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+
+  - id: CS-SQLI-004
+    title: Dinamik ham SQL
+    description: Ham SQL çalıştıran bir çağrıya sabit olmayan bir metin veriliyor; metnin nereden geldiği izlenemedi.
+    impact: Metin kullanıcı girdisi içeriyorsa SQL Injection'a açıktır.
+    remediation: SQL metnini sabit tutun ve değerleri parametre olarak geçin (FromSqlInterpolated/ExecuteSqlInterpolated veya SqlParameter). Metin güvenilir bir kaynaktan geliyorsa (ör. sürüm betiği) satıra gerekçeli bir bastırma ekleyin.
+    cwe: CWE-89
+    owasp: A03:2021 Injection
+    references:
+      - https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+
+  - id: CS-UPLOAD-001
+    title: Kısıtlanmamış dosya yükleme
+    description: Yüklenen dosya diske yazılıyor ama dosya türü kontrol edilmiyor.
+    impact: Çalıştırılabilir veya zararlı betik içeren dosyalar sunucuya yüklenebilir.
+    remediation: Uzantıyı whitelist ile doğrulayın, dosya imzasını (magic bytes) kontrol edin, dosya adını sunucuda üretin (Guid), Path.GetFileName ile yol bileşenlerini atın, yükleme klasöründe script çalıştırmayı kapatın ve boyut sınırı koyun.
+    cwe: CWE-434
+    owasp: A04:2021 Insecure Design
+    references:
+      - https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+
+  - id: CS-UPLOAD-002
+    title: Dosya türü yalnızca Content-Type ile doğrulanıyor
+    description: Dosya türü, istemcinin gönderdiği Content-Type başlığına bakılarak kontrol ediliyor; uzantı denetlenmiyor.
+    impact: Başlık istemci tarafından kolayca değiştirilir; zararlı dosya zararsız görünümle yüklenebilir.
+    remediation: Uzantıyı whitelist ile doğrulayın, dosya imzasını (magic bytes) kontrol edin, dosya adını sunucuda üretin (Guid), Path.GetFileName ile yol bileşenlerini atın, yükleme klasöründe script çalıştırmayı kapatın ve boyut sınırı koyun.
+    cwe: CWE-434
+    owasp: A04:2021 Insecure Design
+    references:
+      - https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+
+  - id: CS-UPLOAD-003
+    title: Dosya içeriği (magic byte) doğrulanmıyor
+    description: Uzantı veya Content-Type kontrol ediliyor ama dosyanın gerçek içeriğine bakılmıyor.
+    impact: Adı değiştirilmiş veya çift uzantılı bir dosya kontrolü atlatıp yüklenebilir.
+    remediation: Uzantıyı whitelist ile doğrulayın, dosya imzasını (magic bytes) kontrol edin, dosya adını sunucuda üretin (Guid), Path.GetFileName ile yol bileşenlerini atın, yükleme klasöründe script çalıştırmayı kapatın ve boyut sınırı koyun.
+    cwe: CWE-434
+    owasp: A04:2021 Insecure Design
+    references:
+      - https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+
+  - id: CS-ERR-002
+    title: Geliştirici hata sayfası koşulsuz açık
+    description: Ayrıntılı hata sayfası, ortam kontrolü yapılmadan açılıyor.
+    impact: Üretimde hata olduğunda kullanıcıya iç kod yapısı, dosya yolları ve yığın izi gösterilir.
+    remediation: Çağrıyı if (env.IsDevelopment()) bloğunun içine alın.
+    cwe: CWE-489
+    owasp: A05:2021 Security Misconfiguration
+
+  - id: CS-SWAGGER-001
+    title: Swagger koşulsuz yayında
+    description: API belgelendirme sayfası (Swagger), ortam kontrolü yapılmadan açılıyor.
+    impact: Uygulamanın tüm uç noktaları ve veri modelleri dışarıdan görülebilir; saldırganın işini kolaylaştırır.
+    remediation: Swagger'ı yalnız geliştirme/test ortamında (env.IsDevelopment()) açın veya yetkilendirme arkasına alın.
+    cwe: CWE-200
+    owasp: A05:2021 Security Misconfiguration
+
+  - id: CS-STATIC-001
+    title: wwwroot dışındaki klasör statik dosya olarak açılıyor
+    description: wwwroot dışındaki bir klasör, adres üzerinden doğrudan indirilebilecek şekilde sunuluyor.
+    impact: Klasöre konan yükleme, log, yedek gibi dosyalar herkes tarafından indirilebilir.
+    remediation: Yalnız herkese açık olması gereken dosyaları wwwroot altında tutun; gerekiyorsa dosyaları yetki kontrolü yapan bir uçtan sunun.
+    cwe: CWE-552
+    owasp: A05:2021 Security Misconfiguration
+
+  - id: CFG-BUILD-001
+    title: Derleme çıktısı repoda izleniyor
+    description: bin, obj veya publish klasöründeki dosyalar git'te izleniyor.
+    impact: Bu dosyaların içindeki bağlantı cümleleri ve anahtarlar her derlemede yeniden repoya girer.
+    remediation: bin/, obj/ ve publish/ klasörlerini .gitignore'a ekleyip dosyaları 'git rm --cached' ile repodan çıkarın. İçlerinde sır varsa o sırları değiştirin; geçmişte kalan kopyalar silinmez.
+    cwe: CWE-538
+    owasp: A05:2021 Security Misconfiguration
+
+  # SCA bulgularının başlık, düzeltme ve referansları kaleme (pakete/imaja) özgüdür ve tarayıcıdan gelir;
+  # buradaki metinler yalnız bu alanlar boşsa kullanılır.
+  - id: SCA-VULN
+    title: Zafiyetli bağımlılık
+    description: Kullanılan bir paketin sürümünde bilinen bir güvenlik açığı var.
+    impact: Açık, uygulamanın o paketi kullandığı yerden istismar edilebilir.
+    remediation: Paketi düzeltilmiş sürüme yükseltin; düzeltme yoksa alternatifle değiştirin veya etkilenen özelliği kapatın.
+    owasp: A06:2021 Vulnerable and Outdated Components
+
+  - id: SCA-EOL-FRAMEWORK
+    title: Desteği bitmiş hedef framework
+    description: Proje, üreticisi artık güvenlik yaması vermeyen bir .NET sürümünü hedefliyor.
+    impact: Bu sürümde bulunacak yeni açıklar yamalanmaz.
+    remediation: Desteklenen bir .NET sürümüne (LTS) yükseltin.
+    owasp: A06:2021 Vulnerable and Outdated Components
+
+  - id: SCA-EOL-PACKAGE
+    title: Desteği bitmiş / terk edilmiş paket
+    description: Kullanılan paketin bakımı bırakılmış veya desteği bitmiş.
+    impact: Yeni bulunan açıklar için yama gelmez.
+    remediation: Bakımı süren bir alternatife geçin.
+    owasp: A06:2021 Vulnerable and Outdated Components
+
+  - id: SCA-EOL-IMAGE
+    title: Desteği bitmiş / sabitlenmemiş container imajı
+    description: Dockerfile'daki temel imajın desteği bitmiş veya sürümü sabitlenmemiş.
+    impact: İmajdaki açıklar yamalanmaz; sabitlenmemiş imaj beklenmedik biçimde değişebilir.
+    remediation: Desteklenen bir imaj sürümüne geçin.
+    owasp: A06:2021 Vulnerable and Outdated Components
+
+# Kural aileleri (aile kimliği -> üye kimlikler). Alt kimlikler sonraki sürümde eklenecek.
+aliases: {}

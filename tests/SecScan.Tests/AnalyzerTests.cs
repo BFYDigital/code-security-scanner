@@ -32,10 +32,14 @@ public sealed class AnalyzerTests : IDisposable
         ep.Run();
         var taint = new TaintEngine(project, rules);
         taint.Run();
-        return ep.Findings
+        var findings = ep.Findings
             .Concat(new SqlBuildAnalyzer(project, taint, rules).Analyze())
             .Concat(new SinkAnalyzer(project, taint, rules).Analyze())
+            .ToList();
+        return findings
+            .Concat(new RawSqlAnalyzer(project).Analyze(findings))
             .Concat(new UploadAnalyzer(project, rules).Analyze())
+            .Concat(new StartupAnalyzer(project).Analyze())
             .ToList();
     }
 
@@ -77,14 +81,14 @@ public sealed class AnalyzerTests : IDisposable
         var findings = Scan(Header + """
             [Route("[controller]/")]
             //[Authorize]
-            public class PageComponentController : ControllerBase
+            public class CatalogItemController : ControllerBase
             {
                 [HttpPost("add")]
                 public void Add(Model m) { }
             }
 
             [Route("[controller]/")]
-            public class PublishController : ControllerBase
+            public class OrderController : ControllerBase
             {
                 [Authorize("Permissions:550")]
                 [HttpPost("publish")]
@@ -102,7 +106,7 @@ public sealed class AnalyzerTests : IDisposable
 
         var critical = Assert.Single(findings, f => f.RuleId == "CS-AUTH-001");
         Assert.Equal(Severity.Critical, critical.Severity);
-        Assert.Contains("PageComponent/add", critical.Message);
+        Assert.Contains("CatalogItem/add", critical.Message);
         Assert.Contains(findings, f => f.RuleId == "CS-AUTH-002" && f.Message.Contains("syncfile"));
         Assert.DoesNotContain(findings, f => f.Message.Contains("ping"));
     }
@@ -180,7 +184,7 @@ public sealed class AnalyzerTests : IDisposable
     }
 
     [Fact]
-    public void UploadWithoutExtensionCheck_IsHigh()
+    public void UploadWithoutExtensionCheck_IsCritical()
     {
         var findings = Scan(Header + """
             using Microsoft.AspNetCore.Http;
@@ -195,7 +199,7 @@ public sealed class AnalyzerTests : IDisposable
             }
             """);
 
-        Assert.Equal(Severity.High, Assert.Single(findings, f => f.RuleId == "CS-UPLOAD-001").Severity);
+        Assert.Equal(Severity.Critical, Assert.Single(findings, f => f.RuleId == "CS-UPLOAD-001").Severity);
     }
 
     [Fact]

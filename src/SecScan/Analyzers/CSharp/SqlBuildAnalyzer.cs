@@ -77,7 +77,7 @@ public sealed class SqlBuildAnalyzer
                 else continue;
 
                 var anchor = reported[0].Expr;
-                if (_project.IsSuppressed(anchor, "CS-SQLI-001") || _project.IsSuppressed(node, "CS-SQLI-001")) continue;
+                if (_project.IsSuppressed(anchor, BuiltinRules.SqlConcat) || _project.IsSuppressed(node, BuiltinRules.SqlConcat)) continue;
 
                 var values = string.Join(", ", reported.Take(6).Select(h => "'" + SinkAnalyzer.Short(h.Expr.ToString()) + "'"));
                 if (reported.Count > 6) values += $" (+{reported.Count - 6})";
@@ -88,8 +88,8 @@ public sealed class SqlBuildAnalyzer
 
                 yield return new Finding
                 {
-                    RuleId = "CS-SQLI-001",
-                    Title = "SQL Injection: SQL metni string birleştirme ile oluşturuluyor",
+                    RuleId = BuiltinRules.SqlConcat,
+                    Title = "",
                     Severity = sev,
                     Confidence = conf,
                     Category = "SAST",
@@ -99,14 +99,6 @@ public sealed class SqlBuildAnalyzer
                     Message = (quotedUnsafe.Count > 0
                         ? $"Kaçışsız değer(ler) SQL string literal'i içine ('...') yerleştiriliyor: {values}. Değer içinde ' karakteri sorguyu kırar ve keyfi SQL çalıştırılabilir."
                         : $"Kontrolsüz değer(ler) SQL metnine tırnaksız ekleniyor: {values}.") + how,
-                    Remediation = "Parametreli sorgu kullanın (SqlCommand.Parameters / EF Core FromSqlInterpolated / ExecuteSqlInterpolated). Script üretmek zorunluysa tüm string değerleri tek bir kaçış fonksiyonundan geçirin (' -> '') ve sayısal alanları tip güvenli biçimde yazın.",
-                    Cwe = "CWE-89",
-                    Owasp = "A03:2021 Injection",
-                    References =
-                    {
-                        "https://owasp.org/www-community/attacks/SQL_Injection",
-                        "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
-                    },
                     Tags = origin is null ? new() : new() { origin }
                 };
             }

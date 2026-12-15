@@ -70,6 +70,9 @@ secscan dast --target https://test-cms.local/ --openapi https://test-cms.local/s
 # CI: yüksek ve üstü bulgu varsa pipeline'ı kır
 secscan scan . --format md,json --fail-on high --min-severity low
 
+# Ham sonuçtan (kaynak klasörü olmadan) yeniden rapor
+secscan report --raw ./report/secscan-raw.json --out ./report2 --min-severity medium
+
 # Zafiyet istihbaratını ve uzak kural paketlerini güncelle
 secscan update
 
@@ -126,10 +129,29 @@ rules:
     file-must-contain: []     # hepsi dosyada olmalı
     file-must-not-contain: [] # biri varsa kural uygulanmaz
     multiline: false          # true: tüm dosyada çok satırlı arama
+    secret: false             # true: sır kuralı; önem bağlama göre verilir, yer tutucular raporlanmaz
+    scan-build-output: false  # true: git'te izlenen bin/obj/publish kopyalarında da çalışır (yalnız CONFIG)
     message: LegacyCrypto DES kullanıyor.
     remediation: AesGcm'e geçin.
     references: [https://example.com/wiki/crypto]
 ```
+
+Her kural (regex, taint, yerleşik) isteğe bağlı olarak `description` (sade açıklama; boşsa `message` kullanılır), `impact` (düzeltilmezse ne olur) ve `caution` (düzeltirken dikkat edilecek yan etki) alanlarını da taşıyabilir.
+
+**Yerleşik analizör metinleri (`builtin`) ve kural aileleri (`aliases`).** Roslyn analizörlerinin (CS-AUTH-*, CS-SQLI-001/004, CS-UPLOAD-*, CS-ERR-002, CS-SWAGGER-001, CS-STATIC-001, CFG-BUILD-001, SCA-*) sabit metinleri `rules/csharp/builtin.yaml` içindedir. Ekip kendi `.secscan/rules/*.yaml` dosyasında aynı `id` ile yalnız değiştirmek istediği alanları yazabilir (önem derecesi analizörde kalır, `severity` yok sayılır); `disabled: true` kuralı kapatır. `aliases` bir kural ailesini üye kimliklerle tanımlar:
+
+```yaml
+builtin:
+  - id: CS-SWAGGER-001
+    title: Swagger üretimde açık
+    caution: Swagger'ı kapatmadan önce onu kullanan istemci üretici işlerini kontrol edin.
+aliases:
+  CS-AUTH-001: [CS-AUTH-004]   # aile kimliği: üye kimlikler
+```
+
+Yerleşik analizör kuralları da (`CS-AUTH-*`, `CS-ERR-002`, `CS-SWAGGER-001` …) bir kural dosyasında `- id: <KİMLİK>` ve `disabled: true` ile kapatılabilir.
+
+`secret: true` olan kurallarda (`CFG-SECRET-001/002`) önem bağlama göre belirlenir: üretim yapılandırmasında (`appsettings.json`, `appsettings.Production.json`, `Web.config`, `App.config` ve bunların derleme çıktısı kopyaları) gerçek görünen değer **kritik**, yerel sunucu (`localhost`, `(localdb)`, `Integrated Security`) veya geliştirme dosyası kuralın kendi önemiyle raporlanır. `changeme`, `${...}`, `#{...}#`, `__X__`, `YOUR_...` gibi yer tutucular raporlanmaz. Kaynak kodda snippet'te yalnız literal değerler maskelenir (`x.Password = degisken` görünür kalır); yapılandırma dosyalarında (.env, YAML, XML, JSON) anahtardan sonraki her değer maskelenir. Bağlantı cümlesinde sunucu adı görünür kalır.
 
 ### 2. Taint sink / kaynak / sanitizer (`sinks`, `sources`, `sanitizers`, `validators`)
 
@@ -223,9 +245,37 @@ Yanlış pozitif için ilgili satıra veya bir üst satıra:
 | `CS-AUTH-002` | Durum değiştiren işlem yalnızca `[Authorize]` ile korunuyor, aynı controller'da permission politikaları var |
 | `CS-AUTH-003` | `[AllowAnonymous]` durum değiştiren işlem (bilgi) |
 | `CS-SQLI-001` | SQL metni içinde tırnak arasına (`N'{x}'`, `"'" + x + "'"`, `string.Format("'{0}'")`) kaçışsız değer. Değer HTTP isteğinden geliyorsa **KRİTİK** |
-| `CS-UPLOAD-001/2/3` | Upload: whitelist yok / yalnız Content-Type / içerik (magic byte) doğrulaması yok |
+| `CS-UPLOAD-001/2/3` | Upload: whitelist yok (**KRİTİK**) / yalnız Content-Type / içerik (magic byte) doğrulaması yok |
+| `CS-AUTH-QS-001` | GET uçta veya Web API'deki anonim uçta token/anahtar/parola query string'den alınıyor (MVC form POST'u hariç) |
+| `CS-SQLI-004` | Ham SQL API'sine (`ExecuteSqlRaw`, `FromSqlRaw`, `new SqlCommand` …) sabit olmayan metin; taint'in `CS-SQLI-*` bulduğu satırda üretilmez |
+| `CS-ERR-002` | `UseDeveloperExceptionPage()` ortam koşulu olmadan çağrılıyor |
+| `CS-SWAGGER-001` | Swagger ortam koşulu olmadan açık (orta) |
+| `CS-STATIC-001` | wwwroot dışındaki klasör `PhysicalFileProvider` ile statik dosya olarak açılıyor; yükleme/log/önbellek klasörüyse orta |
+| `CFG-BUILD-001` | Derleme çıktısı (bin/obj/publish) yapılandırma dosyaları git'te izleniyor (proje başına bir bulgu). Bu kopyalardaki sırlar `CFG-SECRET-*` ile taranır; kaynaktaki satırla aynıysa ayrı bulgu yerine kaynak bulguya not düşülür. Git yoksa adım atlanır |
 
 Taint sink kuralları: `CS-SQLI-002/003`, `CS-SSRF-001/002/003`, `CS-PATH-001/002`, `CS-CMDI-001`, `CS-REDIRECT-001`, `CS-DESER-001`, `CS-XXE-001`, `CS-LDAP-001` (`rules/csharp/taint.yaml`).
+
+### Davranış değişikliği
+
+Aşağıdaki değişiklikler mevcut taramalarda bulgu sayısını ve `--fail-on` sonucunu değiştirebilir:
+
+- `CS-UPLOAD-001` yüksekten **kritik**e çıktı.
+- `CFG-SECRET-001/002` üretim yapılandırmasındaki gerçek değerde **kritik**; yer tutucular artık raporlanmıyor. `CFG-SECRET-002` `SecurityKey`, `ServerKey` gibi anahtar adlarını da yakalıyor.
+- `CS-SWAGGER-001` ve `CS-ERR-002` YAML deseninden Roslyn analizine taşındı. Üretim dışı dallardaki çağrılar (`if (env.IsDevelopment())`, `if (!env.IsProduction())`, `if (!env.IsDevelopment()) … else`) artık raporlanmıyor; `!IsDevelopment()` dalı ve `IsDevelopment()`'in `else` dalı raporlanıyor. `CS-SWAGGER-001` orta. Bu kimlikler ekip kural dosyasında `disabled: true` ile hâlâ kapatılabilir; önemleri ise önem eşlemesi gelene kadar YAML'dan değiştirilemez.
+- `CS-HARDCODED-KEY-001` yalnız string içindeki `Password=` değerini yakalıyor (`user.Password = x;` artık bulgu değil).
+- `CS-ERR-001` istemciye dönen yanıttaki `ex.Message`/`StackTrace`/`ToString()` kullanımlarını da yakalıyor; log satırları hariç.
+- `CS-TLS-001` `{ return true; }` ve `delegate { return true; }` biçimlerini de yakalıyor.
+- Yeni kurallar: `CS-TLS-002`, `CS-LIMIT-001`, `CS-CRYPTO-004`, `CS-LOG-002`, `CS-AUTH-QS-001`, `CS-SQLI-004`, `CS-STATIC-001`, `CFG-CAPTCHA-001`, `CFG-JWT-001`, `CFG-JWT-002`, `CFG-BUILD-001`.
+- `scan` artık rapor klasörüne `secscan-raw.json` (ham, süzülmemiş sonuç) da yazar. `secscan report --raw <dosya> [--out] [--format] [--min-severity] [--fail-on] [--rules]` bu dosyadan, kaynak klasörü silinmiş olsa bile aynı raporu üretir; kural metinleri raporda yeniden yüklenen kurallardan gelir ve kurallar taramadan sonra değiştiyse rapora uyarı eklenir. Taramada projenin `.secscan/rules` kuralları yüklendiyse ve bu klasör artık yoksa (web arayüzü tarama sonrası klonu siler) kural metinleri ve aileleri ham dosyadan alınır; klasörün yokluğu tek başına uyarı sebebi sayılmaz. Ham dosya raporla aynı gizlilik düzeyindedir (sırlar maskelidir, sır içermez) ve web arayüzünden sunulmaz.
+- `--min-severity` artık son önem düzeyi üzerinde uygulanır, `--fail-on` ise `--min-severity` ile raporda gizlenen bulguları da sayar; eskiden gizlenen bir bulgu çıkış kodunu etkilemezdi.
+- Yol sanitizer listesine `CombineInside`, `EnsureInside`, `EnsureWithinRoot`, `SafeCombine`, validator listesine `IsUnderRoot` eklendi.
+- Rapor düzeni değişti: bulgular artık kural × proje kartları olarak gruplanır. Rapor önce özet tablosunu ve "öncelikli 10" listesini, sonra uygulama bölümlerini (uygulamanın kendi kütüphaneleri dahil), birden fazla uygulamanın kullandığı paylaşılan kütüphaneleri, test projelerini ve paket kartlarını gösterir. Her kart tek bir kural ve proje için tüm yerleri toplar; projede (`.csproj` derlemesinde) olmayan dosyalar "projede yok" etiketi alır.
+- Hiçbir projenin derlemediği ("projede yok") `.cs` dosyalarındaki bulguların önemi bir kademe düşer (ör. yüksek → orta). Bu, CI'daki `--fail-on` sonucunu değiştirebilir.
+- HTML raporun üstündeki sayaçlar kartları sayar; JSON'daki `Summary` ise bulgu saymaya devam eder, bu yüzden iki sayı birbirinden farklı olur.
+- SCA bulguları artık proje başına üretilir; aynı paket birden fazla projede kullanılıyorsa JSON'daki SCA bulgu sayısı artabilir. Bulgunun `Project` alanı artık manifest dosyasının ait olduğu projedir; aynı projenin birden fazla manifestinden (ör. hem `package.json` hem kilit dosyası) gelen özdeş bulgular teke indirilir, bu yüzden sayı azalabilir de.
+- `MAL-` ile başlayan (kötü amaçlı paket) kayıtlar kritik önemde raporlanır.
+- `--fail-on` dolaylı ve geliştirme paketlerini saymaya devam eder; bu paketler raporda ikincil listede görünse de çıkış kodunu etkiler.
+- JSON çıktısına `Groups` ve `Projects` alanları eklendi; mevcut alanlar (`Source`, `Target`, `StartedAt`, `DurationSeconds`, `Summary`, `Findings`, `Endpoints`) aynen durur. `Findings` içindeki her bulguya `GroupId`, `ItemId`, `Project`, `NotInProject`, `RuleFamily`, `Detail`, `Suppressed` ve `SuppressedReason` alanları eklendi. Yeni alanlar da mevcutlar gibi PascalCase yazılır.
 
 ## Sınırlamalar
 

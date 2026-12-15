@@ -8,6 +8,8 @@ rules:
     cwe: CWE-256
     owasp: A07:2021 Identification and Authentication Failures
     mask: true
+    secret: true
+    scan-build-output: true
     files: ['**/appsettings*.json', '**/web*.config', '**/app.config', '**/*.env', '**/.env*', '**/docker-compose*.yml', '**/*.yaml']
     exclude-files: ['**/.secscan/**', '**/rules/**']
     patterns: ['(?i)(Password|Pwd)\s*=\s*[^;"''\s]{3,}']
@@ -23,11 +25,53 @@ rules:
     cwe: CWE-798
     owasp: A07:2021 Identification and Authentication Failures
     mask: true
+    secret: true
+    scan-build-output: true
     files: ['**/appsettings*.json', '**/*.env', '**/.env*']
-    patterns: ['(?i)"[\w\.]*(secret|apikey|api_key|privatekey|signingkey|jwtkey|clientsecret|accesskey|token|password|pwd|dsn)[\w\.]*"\s*:\s*"[^"]{6,}"']
-    not-patterns: ['(?i):\s*"(\$\{|#\{|\{\{|<|\*\*\*|changeme|xxx|your)', '(?i)"(TokenUrl|TokenEndpoint|PasswordPolicy|\w*Expir\w*|\w*Lifetime\w*|\w*Url)"']
+    patterns: ['(?i)"[\w\.]*(secret|apikey|api_key|privatekey|signingkey|securitykey|serverkey|jwtkey|clientsecret|accesskey|token|password|pwd|dsn)[\w\.]*"\s*:\s*"[^"]{6,}"']
+    not-patterns: ['(?i)^"(TokenUrl|TokenEndpoint|PasswordPolicy|\w*Expir\w*|\w*Lifetime\w*|\w*Url)"']
     message: Gizli anahtar/parola/token konfigürasyon dosyasında düz metin.
     remediation: Secret'ları Key Vault / ortam değişkenlerine taşıyın ve anahtarları yenileyin.
+
+  - id: CFG-CAPTCHA-001
+    title: Captcha yapılandırmada kapalı
+    category: CONFIG
+    severity: medium
+    cwe: CWE-307
+    owasp: A07:2021 Identification and Authentication Failures
+    multiline: true
+    files: ['**/appsettings.json', '**/appsettings.Production.json', '**/web.config']
+    patterns:
+      - '(?i)"[^"]*captcha[^"]*"\s*:\s*\{[^{}]*"(Check|Enabled|Enable|IsEnabled|Active|IsActive|Control)"\s*:\s*false'
+      - '(?i)"[^"]*captcha[^"]*(Check|Enabled|Enable|Active|Control)"\s*:\s*false'
+      - '(?i)<add\s+key\s*=\s*"[^"]*captcha[^"]*"\s+value\s*=\s*"false"'
+    message: Giriş veya form captcha'sı üretim yapılandırmasında kapalı; otomatik parola deneme ve form spam'ine karşı bir katman eksik.
+    remediation: Site ve secret anahtarlarını sunucuda girip captcha'yı açın. Bilinçli olarak kapalıysa sunucu tarafı giriş sınırı (rate limit) olmalı. Anahtar boşken açarsanız tüm girişler reddedilir.
+
+  - id: CFG-JWT-001
+    title: JWT imza anahtarı kısa
+    category: CONFIG
+    severity: high
+    cwe: CWE-326
+    owasp: A02:2021 Cryptographic Failures
+    mask: true
+    files: ['**/appsettings*.json']
+    patterns: ['(?i)"(SecurityKey|IssuerSigningKey|SigningKey|JwtKey|JwtSecret)"\s*:\s*"[^"]{1,63}"']
+    not-patterns: ['(?i)"(SecurityKey|IssuerSigningKey|SigningKey|JwtKey|JwtSecret)"\s*:\s*"(\$\{|#\{|\{\{|<|\*\*\*|changeme|xxx|your)']
+    message: JWT imza anahtarı 64 karakterden kısa; kaba kuvvetle bulunması kolaylaşır ve anahtarı bilen herkes geçerli token üretebilir.
+    remediation: Her proje ve ortam için ayrı, en az 64 karakterlik rastgele bir anahtar üretin ve sunucuda tutun. Anahtar değişince tüm kullanıcılar bir kez çıkış yapar.
+    caution: Anahtar değişince mevcut oturumlar geçersiz olur. Anahtarı kasaya veya ortam değişkenine taşırken eski anahtarı kısa süre birlikte kabul edebilirsiniz.
+
+  - id: CFG-JWT-002
+    title: JWT Issuer/Audience şablon varsayılanında
+    category: CONFIG
+    severity: medium
+    cwe: CWE-287
+    owasp: A07:2021 Identification and Authentication Failures
+    files: ['**/appsettings*.json']
+    patterns: ['(?i)"(Issuer|Audience|ValidIssuer|ValidAudience)"\s*:\s*"(your[-_ ]?(issuer|audience)|issuer|audience|localhost|https?://localhost[^"]*|example\.com|https?://(www\.)?example\.com[^"]*)"']
+    message: Issuer/Audience şablonun varsayılan değerinde; aynı şablonu ve anahtarı kullanan başka bir projenin token'ı bu uygulamada da geçebilir.
+    remediation: Projeye özel Issuer/Audience değeri verin. Sunucular arası yayın yapan ortamlarda değerler birebir aynı olmalı, yoksa yayın 401 verir. Ekibe özel şablon değerleri ekibin kendi kural dosyasında aynı kimlikle genişletilebilir.
 
   - id: CFG-SQL-TLS-001
     title: Veritabanı bağlantısında TLS doğrulaması kapalı

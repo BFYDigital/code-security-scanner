@@ -86,22 +86,22 @@ public sealed class UploadAnalyzer
                 var hasContentType = text.Contains(".ContentType");
                 var hasInspection = invoked.Any(n => _rules.IsValidator("upload-content", n)) || ContentInspection.IsMatch(text);
 
-                (string Id, string Title, Severity Sev, string Msg)? f = null;
+                (string Id, Severity Sev, string Msg)? f = null;
                 if (!hasExtension && !hasContentType)
-                    f = ("CS-UPLOAD-001", "Kısıtlanmamış dosya yükleme", Severity.High,
+                    f = (BuiltinRules.UploadUnrestricted, Severity.Critical,
                         "Yüklenen dosya diske yazılıyor ancak bu metotta uzantı/whitelist kontrolü görünmüyor. .aspx/.html/.svg gibi çalıştırılabilir veya XSS içeren dosyalar yüklenebilir.");
                 else if (!hasExtension && hasContentType)
-                    f = ("CS-UPLOAD-002", "Dosya türü yalnızca Content-Type ile doğrulanıyor", Severity.Medium,
+                    f = (BuiltinRules.UploadContentTypeOnly, Severity.Medium,
                         "Content-Type başlığı istemci tarafından belirlenir ve kolayca sahtelenir; uzantı kontrolü yok.");
                 else if (!hasInspection)
-                    f = ("CS-UPLOAD-003", "Dosya içeriği (magic byte) doğrulanmıyor", Severity.Low,
+                    f = (BuiltinRules.UploadNoContentCheck, Severity.Low,
                         "Uzantı/Content-Type kontrolü var ancak dosya içeriği doğrulanmıyor; çift uzantı, polyglot veya yanlış etiketlenmiş içerik whitelist'i atlatabilir.");
                 if (f is null || _project.IsSuppressed(save, f.Value.Id)) continue;
 
                 yield return new Finding
                 {
                     RuleId = f.Value.Id,
-                    Title = f.Value.Title,
+                    Title = "",
                     Severity = f.Value.Sev,
                     Confidence = Confidence.Medium,
                     Category = "SAST",
@@ -109,10 +109,6 @@ public sealed class UploadAnalyzer
                     Line = CSharpProject.LineOf(save),
                     Snippet = _project.SnippetOf(save),
                     Message = f.Value.Msg,
-                    Remediation = "Uzantıyı whitelist ile doğrulayın, dosya imzasını (magic bytes) kontrol edin, dosya adını sunucuda üretin (Guid), Path.GetFileName ile yol bileşenlerini atın, yükleme klasöründe script çalıştırmayı kapatın ve boyut sınırı koyun.",
-                    Cwe = "CWE-434",
-                    Owasp = "A04:2021 Insecure Design",
-                    References = { "https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html" }
                 };
             }
         }
