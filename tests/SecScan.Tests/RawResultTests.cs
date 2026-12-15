@@ -222,4 +222,48 @@ public sealed class RawResultTests : IDisposable
         ScanRunner.Annotate(list, files, null, ProjectIndex.Build(files));
         Assert.All(list, f => Assert.False(f.NotInProject));
     }
+
+    private const string MethodRulePack = """
+        method-rules:
+          - id: T-MR-1
+            title: Anonim eşitleme ucu
+            severity: high
+            has-attribute: [AllowAnonymous]
+            name: 'Sync'
+            message: Eşitleme ucu anonim.
+            impact: Herkes eşitleme başlatabilir.
+            remediation: Yetki ekleyin.
+            caution: Zamanlanmış işleri kontrol edin.
+        """;
+
+    [Fact]
+    public async Task MethodRule_TextReachesRawAndCard()
+    {
+        var raw = await Scan(Options(Source((".secscan/rules/r.yaml", MethodRulePack),
+            ("Code.cs", "public class ItemController : ControllerBase { [AllowAnonymous] public IActionResult SyncAll() => Ok(); }"))));
+        Assert.Contains(raw.Findings, f => f.RuleId == "T-MR-1");
+        Assert.Equal("Zamanlanmış işleri kontrol edin.", raw.Rules["T-MR-1"].Caution);
+        var g = Triage.Triage.Build(raw, new TriageOptions()).Groups.Single(x => x.RuleId == "T-MR-1");
+        Assert.Equal("Anonim eşitleme ucu", g.Text.Title);
+        Assert.Equal("Herkes eşitleme başlatabilir.", g.Text.Impact);
+    }
+
+    [Fact]
+    public async Task UnusedMark_SurvivesRawFileAndTriage()
+    {
+        var raw = await Scan(Options(Source(("Code.cs", """
+            public static class Hasher
+            {
+                public static string OldHash(string s) { using var m = System.Security.Cryptography.MD5.Create(); return s; }
+                public static string NewHash(string s) { using var m = System.Security.Cryptography.MD5.Create(); return s; }
+            }
+            public class ItemController : Controller { [Authorize] public IActionResult Index(string s) { Hasher.NewHash(s); return View(); } }
+            """))));
+        var back = RawStore.Read(RawStore.Write(raw, _dir));
+        var r = Triage.Triage.Run(back, new TriageOptions());
+        var dead = r.Findings.Where(f => f.Unused).ToList();
+        Assert.NotEmpty(dead);
+        Assert.All(dead, f => Assert.Equal("Hasher.OldHash", f.UnusedMember));
+        Assert.Contains(r.Findings, f => !f.Unused && f.RuleId == dead[0].RuleId);
+    }
 }

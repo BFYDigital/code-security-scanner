@@ -41,7 +41,7 @@ public static class ScanRunner
         var rules = LoadRules(o);
         var result = new ScanResult();
         var startedAt = DateTime.Now;
-        Log.Info($"SecScan  |  {rules.LoadedFiles.Count} kural dosyası, {rules.Rules.Count} desen kuralı, {rules.Sinks.Count} taint sink, {rules.Dast.Count} DAST kontrolü");
+        Log.Info($"SecScan  |  {rules.LoadedFiles.Count} kural dosyası, {rules.Rules.Count} desen kuralı, {rules.MethodRules.Count} Roslyn metot kuralı, {rules.Sinks.Count} taint sink, {rules.Dast.Count} DAST kontrolü");
 
         SourceFiles? files = null;
         if (o.SourcePath is not null)
@@ -66,8 +66,10 @@ public static class ScanRunner
             Log.Info("[SAST] C# sözdizimi analizi…");
             var project = csProject!;
             var ix = index!;
-            globalAuth = GlobalAuthDetector.Detect(project, ix);
-            var ep = new EndpointAnalyzer(project, GlobalAuthDetector.Predicate(project, ix, globalAuth), new ClassResolver(project, ix));
+            var classes = new ClassResolver(project, ix);
+            var customAuth = new CustomAuthFilters(classes);
+            globalAuth = GlobalAuthDetector.Detect(project, ix, customAuth);
+            var ep = new EndpointAnalyzer(project, GlobalAuthDetector.Predicate(project, ix, globalAuth), classes, customAuth);
             ep.Run();
             endpoints = ep.Endpoints;
             foreach (var e in endpoints)
@@ -87,8 +89,10 @@ public static class ScanRunner
                 result.Findings.AddRange(new RawSqlAnalyzer(project).Analyze(result.Findings.ToList()));
                 result.Findings.AddRange(new UploadAnalyzer(project, rules).Analyze());
                 result.Findings.AddRange(new StartupAnalyzer(project).Analyze());
+                result.Findings.AddRange(new MethodRuleAnalyzer(project, rules).Analyze());
                 result.Findings.AddRange(new PatternRuleAnalyzer(rules).Analyze(files, "SAST"));
-                Log.Info($"  {project.Trees.Count} C# dosyası, {endpoints.Count} endpoint.");
+                var unused = UsageAnalyzer.MarkUnused(project, files, result.Findings);
+                Log.Info($"  {project.Trees.Count} C# dosyası, {endpoints.Count} endpoint, {unused} bulgu kullanılmayan kodda.");
             }
         }
 

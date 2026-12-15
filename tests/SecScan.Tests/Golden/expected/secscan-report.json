@@ -10,6 +10,13 @@
     "High": 3,
     "Critical": 2
   },
+  "UnusedSummary": {
+    "Info": 0,
+    "Low": 0,
+    "Medium": 0,
+    "High": 0,
+    "Critical": 0
+  },
   "Findings": [
     {
       "RuleId": "CFG-SECRET-001",
@@ -35,7 +42,9 @@
       "SuppressedReason": null,
       "Detail": "Veritabanı parolası kaynak kontrolündeki konfigürasyon dosyasında düz metin olarak duruyor.",
       "NotInProject": false,
-      "RuleFamily": "CFG-SECRET-001"
+      "RuleFamily": "CFG-SECRET-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-UPLOAD-001",
@@ -63,7 +72,9 @@
       "SuppressedReason": null,
       "Detail": "Yüklenen dosya diske yazılıyor ancak bu metotta uzantı/whitelist kontrolü görünmüyor. .aspx/.html/.svg gibi çalıştırılabilir veya XSS içeren dosyalar yüklenebilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-UPLOAD-001"
+      "RuleFamily": "CS-UPLOAD-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-AUTH-001",
@@ -91,7 +102,9 @@
       "SuppressedReason": null,
       "Detail": "POST /api/files/upload hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-AUTH-001"
+      "RuleFamily": "CS-AUTH-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-AUTH-001",
@@ -119,7 +132,9 @@
       "SuppressedReason": null,
       "Detail": "POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-AUTH-001"
+      "RuleFamily": "CS-AUTH-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-SQLI-001",
@@ -148,7 +163,9 @@
       "SuppressedReason": null,
       "Detail": "Kaçışsız değer(ler) SQL string literal'i içine ('...') yerleştiriliyor: 'userName'. Değer içinde ' karakteri sorguyu kırar ve keyfi SQL çalıştırılabilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-SQLI-001"
+      "RuleFamily": "CS-SQLI-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-AUTH-001",
@@ -176,7 +193,9 @@
       "SuppressedReason": null,
       "Detail": "GET /api/files hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-AUTH-001"
+      "RuleFamily": "CS-AUTH-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-ERR-002",
@@ -202,7 +221,9 @@
       "SuppressedReason": null,
       "Detail": "UseDeveloperExceptionPage() ortam koşulu olmadan çağrılıyor; üretimde stack trace, kaynak kod parçaları ve sunucu yolları gösterilir.",
       "NotInProject": false,
-      "RuleFamily": "CS-ERR-002"
+      "RuleFamily": "CS-ERR-002",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-AUTH-001",
@@ -230,7 +251,9 @@
       "SuppressedReason": null,
       "Detail": "POST / hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.",
       "NotInProject": true,
-      "RuleFamily": "CS-AUTH-001"
+      "RuleFamily": "CS-AUTH-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CFG-ERR-001",
@@ -256,7 +279,9 @@
       "SuppressedReason": null,
       "Detail": "Hata ayrıntıları kullanıcıya gösterilebilir.",
       "NotInProject": false,
-      "RuleFamily": "CFG-ERR-001"
+      "RuleFamily": "CFG-ERR-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-AUTH-QS-001",
@@ -284,7 +309,9 @@
       "SuppressedReason": null,
       "Detail": "/api/files 'apiKey' parametresini query string'den alıyor; gizli bilgi query string'de olduğunda sunucu ve proxy log'larına, tarayıcı geçmişine düşer.",
       "NotInProject": false,
-      "RuleFamily": "CS-AUTH-QS-001"
+      "RuleFamily": "CS-AUTH-QS-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-SWAGGER-001",
@@ -310,7 +337,9 @@
       "SuppressedReason": null,
       "Detail": "Swagger ortam koşulu olmadan açılıyor; API'nin tüm uçları ve modelleri üretimde dışarıya haritalanır.",
       "NotInProject": false,
-      "RuleFamily": "CS-SWAGGER-001"
+      "RuleFamily": "CS-SWAGGER-001",
+      "Unused": false,
+      "UnusedMember": null
     },
     {
       "RuleId": "CS-SQLI-004",
@@ -338,7 +367,9 @@
       "SuppressedReason": null,
       "Detail": "ExecuteSqlRaw sabit olmayan bir SQL metniyle çağrılıyor ('sql'). Metnin kaynağı izlenemedi; kullanıcı girdisi içeriyorsa SQL Injection'a açıktır.",
       "NotInProject": false,
-      "RuleFamily": "CS-SQLI-004"
+      "RuleFamily": "CS-SQLI-004",
+      "Unused": false,
+      "UnusedMember": null
     }
   ],
   "Endpoints": [
@@ -426,6 +457,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-35675cafcd876596"
       ]
@@ -448,6 +480,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-5bb41d4f9e7fb9b7"
       ]
@@ -471,6 +504,7 @@
       },
       "PlaceCount": 2,
       "FileCount": 2,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-75cc668518492345",
         "I-d97d2c190c5d2f38"
@@ -495,6 +529,7 @@
       },
       "PlaceCount": 2,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-a176e2f2102a73ff",
         "I-5d95e20de3367650"
@@ -518,6 +553,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-b6c3e0618020be19"
       ]
@@ -540,6 +576,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-5bcf8a0ede7eec49"
       ]
@@ -562,6 +599,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-66e870a2ce423600"
       ]
@@ -584,6 +622,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-98d475ec28f9793f"
       ]
@@ -606,6 +645,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-88662a6630b234d8"
       ]
@@ -628,6 +668,7 @@
       },
       "PlaceCount": 1,
       "FileCount": 1,
+      "UnusedCount": 0,
       "ItemIds": [
         "I-ec9ca1347e9d3548"
       ]

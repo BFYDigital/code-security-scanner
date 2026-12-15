@@ -17,7 +17,8 @@ public sealed class SourceFiles
     {
         ".cs", ".cshtml", ".razor", ".json", ".config", ".xml", ".csproj", ".props", ".targets",
         ".js", ".ts", ".tsx", ".jsx", ".vue", ".py", ".java", ".go", ".php", ".sql", ".yml", ".yaml",
-        ".env", ".ini", ".properties", ".html", ".htm", ".ps1", ".sh", ".dockerfile"
+        ".env", ".ini", ".properties", ".html", ".htm", ".ps1", ".sh", ".dockerfile",
+        ".aspx", ".ascx", ".master", ".asax", ".ashx", ".asmx", ".svc"
     };
 
     /// <summary>

@@ -16,6 +16,10 @@ public sealed class FindingGroup
     public SortedDictionary<Severity, int> Distribution { get; init; } = new();
     public int PlaceCount { get; init; }
     public int FileCount { get; init; }
+    /// <summary>Kullanılmayan metotlardaki kalem sayısı.</summary>
+    public int UnusedCount { get; init; }
+    /// <summary>Kartın tüm kalemleri kullanılmayan kodda; önem değişmez, kart bölümünün sonuna iner.</summary>
+    public bool Unused => PlaceCount > 0 && UnusedCount == PlaceCount;
     public List<GroupItem> Items { get; init; } = new();
 }
 
@@ -27,6 +31,9 @@ public sealed class GroupItem
     public string? Snippet { get; init; }
     public Severity Severity { get; init; }
     public bool NotInProject { get; init; }
+    /// <summary>Kalemin tüm bulguları, taranan kodda çağıranı olmayan bir metotta.</summary>
+    public bool Unused { get; init; }
+    public string? UnusedMember { get; init; }
     public List<string> Details { get; init; } = new();
     public List<Finding> Findings { get; init; } = new();
 }
@@ -47,7 +54,8 @@ public static class Grouping
         {
             var items = byGroup.GroupBy(f => f.ItemId!, StringComparer.Ordinal)
                 .Select(BuildItem)
-                .OrderByDescending(i => i.Severity)
+                .OrderBy(i => i.Unused)
+                .ThenByDescending(i => i.Severity)
                 .ThenBy(i => i.File ?? "", StringComparer.Ordinal)
                 .ThenBy(i => i.Line)
                 .ThenBy(i => i.ItemId, StringComparer.Ordinal)
@@ -75,10 +83,12 @@ public static class Grouping
                 Distribution = distribution,
                 PlaceCount = items.Count,
                 FileCount = items.Where(i => i.File != null).Select(i => i.File!).Distinct(StringComparer.Ordinal).Count(),
+                UnusedCount = items.Count(i => i.Unused),
                 Items = items
             });
         }
-        return groups.OrderByDescending(g => g.Severity).ThenByDescending(g => g.Confidence)
+        // Tüm yerleri kullanılmayan kodda olan kartlar, önemi değişmeden sona iner.
+        return groups.OrderBy(g => g.Unused).ThenByDescending(g => g.Severity).ThenByDescending(g => g.Confidence)
             .ThenByDescending(g => g.PlaceCount).ThenBy(g => g.GroupId, StringComparer.Ordinal).ToList();
     }
 
@@ -95,6 +105,8 @@ public static class Grouping
             Snippet = top.Snippet,
             Severity = top.Severity,
             NotInProject = members.All(f => f.NotInProject),
+            Unused = members.All(f => f.Unused),
+            UnusedMember = members.All(f => f.Unused) ? top.UnusedMember : null,
             Details = members.Select(f => f.Detail).Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d!)
                 .Distinct(StringComparer.Ordinal).OrderBy(d => d, StringComparer.Ordinal).ToList(),
             Findings = members

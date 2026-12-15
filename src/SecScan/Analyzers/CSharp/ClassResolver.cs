@@ -67,33 +67,35 @@ public sealed class ClassResolver
         var first = parts.Select(p => p.BaseList?.Types.FirstOrDefault()?.Type.ToString()).FirstOrDefault(t => t is not null);
         if (first is null) return null;
         first = first.Split('<')[0].Split('.').Last();
-        if (!_byName.TryGetValue(first, out var all)) return null;
         _logicalOf.TryGetValue(cls, out var self);
-        var cands = all.Where(c => c != self).ToList();
-        if (cands.Count == 0) return null;
-
-        var owner = _owners.TryGetValue(cls.SyntaxTree, out var o) ? o : ProjectIndex.RootId;
-        Logical? pick;
-        if (_index is null || owner == ProjectIndex.RootId)
-            pick = Choose(cands, cls);
-        else
-        {
-            var own = cands.Where(c => c.Owner == owner).ToList();
-            if (own.Count > 0) pick = Choose(own, cls);
-            else
-            {
-                var closure = _index.Closure(owner);
-                pick = Choose(cands.Where(c => closure.Contains(c.Owner)).ToList(), cls);
-            }
-        }
-        return pick?.Parts[0];
+        return Choose(InScope(first, cls, self), cls)?.Parts[0];
     }
 
-    private Logical? Choose(List<Logical> cands, ClassDeclarationSyntax child)
+    /// <summary>Classes the simple <paramref name="name"/> can mean at <paramref name="at"/> (own project first, then its closure);
+    /// several when the name stays ambiguous. Each logical class is represented by its first part.</summary>
+    public IReadOnlyList<ClassDeclarationSyntax> Resolve(string name, SyntaxNode at)
+    {
+        var cands = InScope(name, at, null);
+        return Choose(cands, at) is { } one ? new[] { one.Parts[0] } : cands.Select(c => c.Parts[0]).ToList();
+    }
+
+    private List<Logical> InScope(string name, SyntaxNode at, Logical? except)
+    {
+        if (!_byName.TryGetValue(name, out var all)) return new();
+        var cands = all.Where(c => c != except).ToList();
+        var owner = _owners.TryGetValue(at.SyntaxTree, out var o) ? o : ProjectIndex.RootId;
+        if (_index is null || owner == ProjectIndex.RootId) return cands;
+        var own = cands.Where(c => c.Owner == owner).ToList();
+        if (own.Count > 0) return own;
+        var closure = _index.Closure(owner);
+        return cands.Where(c => closure.Contains(c.Owner)).ToList();
+    }
+
+    private static Logical? Choose(List<Logical> cands, SyntaxNode child)
     {
         if (cands.Count == 1) return cands[0];
         if (cands.Count == 0) return null;
-        var childNs = Qualify(child).Ns;
+        var childNs = string.Join(".", child.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString()));
         var same = cands.Where(c => c.Namespace == childNs).ToList();
         if (same.Count == 1) return same[0];
         if (same.Count > 1) return null;

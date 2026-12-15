@@ -74,6 +74,10 @@ public sealed class Finding
     public List<string> References { get; init; } = new();
     /// <summary>Free-form tags such as CVE ids, "KEV", endpoint name.</summary>
     public List<string> Tags { get; init; } = new();
+    /// <summary>True when the finding sits in a method nothing in the scanned code calls (dead code).</summary>
+    public bool Unused { get; set; }
+    /// <summary>The unused method, as "Class.Method".</summary>
+    public string? UnusedMember { get; set; }
 
     /// <summary>Derin kopya (liste alanları dahil); kimlik ve metin alanları da kopyalanır.</summary>
     public Finding Copy() => new()
@@ -82,7 +86,8 @@ public sealed class Finding
         File = File, Line = Line, Snippet = Snippet, Message = Message, Detail = Detail, Member = Member,
         HttpMethod = HttpMethod, Project = Project, NotInProject = NotInProject, Package = Package, RuleFamily = RuleFamily,
         GroupId = GroupId, ItemId = ItemId, Remediation = Remediation, Cwe = Cwe, Owasp = Owasp,
-        References = new List<string>(References), Tags = new List<string>(Tags)
+        References = new List<string>(References), Tags = new List<string>(Tags),
+        Unused = Unused, UnusedMember = UnusedMember
     };
 
     [System.Text.Json.Serialization.JsonIgnore]

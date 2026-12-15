@@ -21,14 +21,18 @@ public sealed class ScanResult
     public List<Finding> HiddenByMinSeverity { get; } = new();
     public Severity MinSeverity { get; set; } = Severity.Info;
 
+    /// <summary>Önce kullanılan koddaki, sonra kullanılmayan metotlardaki bulgular; her biri önem sırasıyla.</summary>
     public IEnumerable<Finding> Ordered => Findings
-        .OrderByDescending(f => f.Severity)
+        .OrderBy(f => f.Unused)
+        .ThenByDescending(f => f.Severity)
         .ThenByDescending(f => f.Confidence)
         .ThenBy(f => f.Category)
         .ThenBy(f => f.File)
         .ThenBy(f => f.Line);
 
     public int Count(Severity s) => Findings.Count(f => f.Severity == s);
+    public int CountUnused(Severity s) => Findings.Count(f => f.Severity == s && f.Unused);
+    public int UnusedCount => Findings.Count(f => f.Unused);
 }
 
 public static class Reporter
@@ -39,6 +43,10 @@ public static class Reporter
     public const int MarkdownPlaces = 5;
 
     private const string NotInProjectLabel = "projede yok";
+    private const string UnusedLabel = "KULLANILMIYOR";
+    private const string UnusedNote =
+        "Bulundukları metodu taranan kodda çağıran yok. Önem dereceleri değişmez: metot kullanılmaya başlanırsa açık devreye girer. " +
+        "En güvenli çözüm metodu silmektir; silinemiyorsa açığı yine kapatın. Başka bir çözümden veya yansıma (reflection) ile çağrılan metotlar burada görünebilir.";
     private const string SecondaryTitle = "Dolaylı ve geliştirme bağımlılıkları";
     private const string SecondaryNote = "package.json'daki ayrıma dayanır; paketlenen ön yüzde yanılabilir";
     private const string RootLabel = "(kök klasör)";
@@ -70,6 +78,12 @@ public static class Reporter
         $"--min-severity {r.MinSeverity.ToString().ToLowerInvariant()} nedeniyle {r.HiddenByMinSeverity.Count} bulgu gösterilmedi.";
 
     private static string NotInProjectLine(int n) => $"projede olmayan dosyalardan {n} bulgu (önemi düşürüldü)";
+
+    private static string UnusedLine(int n) => $"{n} bulgu kullanılmayan kodda. {UnusedNote}";
+
+    /// <summary>Karışık kartta kullanılmayan kalem sayısı; kartın tamamı kullanılmıyorsa etiket; yoksa null.</summary>
+    private static string? UnusedSummary(FindingGroup g) =>
+        g.UnusedCount == 0 ? null : g.Unused ? UnusedLabel : $"{g.UnusedCount} yer kullanılmayan kodda";
 
     private static string SevTr(Severity s) => s switch
     {
@@ -190,9 +204,13 @@ public static class Reporter
         if (r.HiddenByMinSeverity.Count > 0) sb.AppendLine($"> {HiddenLine(r)}").AppendLine();
         if (m.NotInProjectFindings > 0) sb.AppendLine($"> {NotInProjectLine(m.NotInProjectFindings)}").AppendLine();
 
-        sb.AppendLine("| Önem | Bulgu | Kart |").AppendLine("|---|---|---|");
+        // Kullanılmayan kod sütunu ve notu yalnız böyle bir bulgu varsa yazılır.
+        var unused = r.UnusedCount > 0;
+        if (unused) sb.AppendLine($"> {UnusedLine(r.UnusedCount)}").AppendLine();
+
+        sb.AppendLine(unused ? "| Önem | Bulgu | Kart | Kullanılmayan kodda (bulgu) |" : "| Önem | Bulgu | Kart |").AppendLine(unused ? "|---|---|---|---|" : "|---|---|---|");
         foreach (var s in Enum.GetValues<Severity>().Reverse())
-            sb.AppendLine($"| {Emoji(s)} {SevTr(s)} | {r.Count(s)} | {m.Groups.Count(g => g.Severity == s)} |");
+            sb.AppendLine($"| {Emoji(s)} {SevTr(s)} | {r.Count(s)} | {m.Groups.Count(g => g.Severity == s)} |{(unused ? $" {r.CountUnused(s)} |" : "")}");
         sb.AppendLine();
 
         sb.AppendLine("## Özet").AppendLine();
@@ -267,7 +285,7 @@ public static class Reporter
     private static void MdCard(StringBuilder sb, FindingGroup g, PackageGroup? pkg, Labels labels, HashSet<string> seenRules)
     {
         sb.AppendLine($"#### {Emoji(g.Severity)} {SevTr(g.Severity)} · {Md(Title(g, pkg))}").AppendLine();
-        sb.AppendLine($"- **Kural:** `{g.RuleId}` · **Kategori:** {g.Category} · **Güven:** {g.Confidence} · **{Places(g)}** · {Dist(g.Distribution)}");
+        sb.AppendLine($"- **Kural:** `{g.RuleId}` · **Kategori:** {g.Category} · **Güven:** {g.Confidence} · **{Places(g)}** · {Dist(g.Distribution)}{(UnusedSummary(g) is { } us ? $" · **{us}**" : "")}");
         if (pkg is not null)
         {
             sb.AppendLine($"- **Proje:** {Md(labels.Of(g.Project))}");
@@ -301,6 +319,7 @@ public static class Reporter
             var tags = new List<string>();
             if (item.Severity != g.Severity) tags.Add(SevTr(item.Severity));
             if (item.NotInProject) tags.Add(NotInProjectLabel);
+            if (item.Unused) tags.Add(item.UnusedMember is null ? UnusedLabel : $"{UnusedLabel}: {Code(item.UnusedMember)}");
             var detail = item.Details.Count == 0 ? "" : " — " + Clip(OneLine(string.Join("; ", item.Details)), 160);
             sb.AppendLine($"- {Code(loc)}{(tags.Count > 0 ? " · " + string.Join(" · ", tags) : "")}{detail}");
         }
@@ -362,9 +381,13 @@ public static class Reporter
         foreach (var w in m.Warnings) sb.Append($"<p class=\"warn\">⚠ {H(w)}</p>");
         if (r.HiddenByMinSeverity.Count > 0) sb.Append($"<p class=\"warn\">{H(HiddenLine(r))}</p>");
         if (m.NotInProjectFindings > 0) sb.Append($"<p class=\"warn\">{H(NotInProjectLine(m.NotInProjectFindings))}</p>");
+        if (r.UnusedCount > 0) sb.Append($"<p class=\"unote\">{H(UnusedLine(r.UnusedCount))}</p>");
         sb.Append("<div class=\"cards\">");
         foreach (var s in Enum.GetValues<Severity>().Reverse())
-            sb.Append($"<div class=\"card {s}\" data-sev=\"{s}\"><b>{m.Groups.Count(g => g.Severity == s)}</b>{SevTr(s)}<small>{r.Count(s)} bulgu</small></div>");
+        {
+            var u = r.CountUnused(s);
+            sb.Append($"<div class=\"card {s}\" data-sev=\"{s}\"><b>{m.Groups.Count(g => g.Severity == s)}</b>{SevTr(s)}<small>{r.Count(s)} bulgu</small>{(u > 0 ? $"<small>{u} kullanılmayan kodda</small>" : "")}</div>");
+        }
         sb.Append("</div>");
         sb.Append("<table class=\"sum\"><tr><th>Uygulama</th><th>Kendi kodu (kart)</th><th>Paylaşılan kütüphanelerden (kart)</th></tr>");
         var appIndex = 0;
@@ -382,7 +405,9 @@ public static class Reporter
             sb.Append($"<option value=\"{H(id)}\">{H(label)}</option>");
         sb.Append("</select><select id=\"cat\"><option value=\"\">Tüm kategoriler</option>");
         foreach (var c in m.Groups.Select(g => g.Category).Distinct().OrderBy(c => c, StringComparer.Ordinal)) sb.Append($"<option>{H(c)}</option>");
-        sb.Append("</select></div>");
+        sb.Append("</select>");
+        if (r.UnusedCount > 0) sb.Append("<label><input type=\"checkbox\" id=\"hideUnused\"> Kullanılmayan kodu gizle</label>");
+        sb.Append("</div>");
 
         // 2. Uygulamalar
         appIndex = 0;
@@ -456,7 +481,7 @@ public static class Reporter
 
     private static void HtmlCard(StringBuilder sb, FindingGroup g, PackageGroup? pkg, Labels labels)
     {
-        sb.Append($"<details class=\"g {g.Severity}\" id=\"{H(g.GroupId)}\" data-sev=\"{g.Severity}\" data-project=\"{H(g.Project)}\" data-cat=\"{H(g.Category)}\"><summary>");
+        sb.Append($"<details class=\"g {g.Severity}{(g.Unused ? " unused" : "")}\" id=\"{H(g.GroupId)}\" data-sev=\"{g.Severity}\" data-project=\"{H(g.Project)}\" data-cat=\"{H(g.Category)}\"><summary>");
         sb.Append($"<span class=\"badge b-{g.Severity}\">{SevTr(g.Severity)}</span><strong>{H(Title(g, pkg))}</strong><span class=\"rid\">{H(g.RuleId)}</span>");
         if (pkg is not null)
         {
@@ -464,7 +489,9 @@ public static class Reporter
             var line = PackageLine(pkg);
             if (line.Length > 0) sb.Append($"<span class=\"ver\">{H(line)}</span>");
         }
-        sb.Append($"<span class=\"cnt\">{Places(g)}</span><span class=\"dist\">{Dist(g.Distribution)}</span></summary><div class=\"body\">");
+        sb.Append($"<span class=\"cnt\">{Places(g)}</span><span class=\"dist\">{Dist(g.Distribution)}</span>");
+        if (UnusedSummary(g) is { } us) sb.Append($"<span class=\"unused-b\">{us}</span>");
+        sb.Append("</summary><div class=\"body\">");
 
         if (NonEmpty(g.Text.Description) is { } d) sb.Append($"<p>{H(d)}</p>");
         if (NonEmpty(g.Text.Impact) is { } i) sb.Append($"<p class=\"impact\"><b>Etki:</b> {H(i)}</p>");
@@ -492,13 +519,14 @@ public static class Reporter
     {
         foreach (var file in items.GroupBy(i => i.File ?? "", StringComparer.Ordinal))
         {
-            sb.Append($"<div class=\"file\"><code>{H(file.Key.Length == 0 ? "(dosya yok)" : file.Key)}</code><ul>");
+            sb.Append($"<div class=\"file{(file.All(i => i.Unused) ? " unused" : "")}\"><code>{H(file.Key.Length == 0 ? "(dosya yok)" : file.Key)}</code><ul>");
             foreach (var item in file)
             {
-                sb.Append($"<li data-item=\"{H(item.ItemId)}\">");
+                sb.Append($"<li{(item.Unused ? " class=\"unused\"" : "")} data-item=\"{H(item.ItemId)}\">");
                 if (item.Line > 0) sb.Append($"<span class=\"ln\">satır {item.Line}</span>");
                 if (item.Severity != g.Severity) sb.Append($"<span class=\"badge b-{item.Severity}\">{SevTr(item.Severity)}</span>");
                 if (item.NotInProject) sb.Append($"<span class=\"nip\">{NotInProjectLabel}</span>");
+                if (item.Unused) sb.Append($"<span class=\"unused-b\">{UnusedLabel}{(item.UnusedMember is null ? "" : ": " + H(item.UnusedMember))}</span>");
                 foreach (var d in item.Details) sb.Append($"<div class=\"det\">{H(d)}</div>");
                 if (NonEmpty(item.Snippet) is { } s) sb.Append($"<pre>{H(s)}</pre>");
                 sb.Append("</li>");
@@ -537,6 +565,9 @@ details.g>summary{padding:10px 14px;cursor:pointer;display:flex;gap:10px;align-i
 .file{margin:8px 0}.file>code{font-size:12.5px;font-weight:600}.file ul{margin:4px 0;padding-left:20px}.file li{margin:4px 0}
 .ln{font-family:Consolas,monospace;font-size:12px;color:#333;margin-right:6px}.det{font-size:13px;margin:2px 0}
 .nip{font-size:11px;background:#eceff1;color:#455a64;border:1px solid #b0bec5;padding:1px 6px;border-radius:4px;margin:0 4px}
+.unused-b{font-size:11px;font-weight:700;color:#555;background:#e0e0e0;border:1px dashed #888;padding:1px 6px;border-radius:4px;margin:0 4px}
+details.g.unused{opacity:.85;background:#fafafa}.unote{background:#f3f3f3;border-left:4px solid #888;padding:8px 12px;border-radius:4px;font-size:13px;color:#444}
+.toolbar label{display:flex;align-items:center;gap:5px;font-size:14px}.toolbar label input{flex:none;min-width:0}body.hide-unused .unused{display:none!important}
 details.more>summary,details.secondary>summary{cursor:pointer;color:#1565c0;margin:6px 0}
 .note{font-size:12px;color:#666;font-weight:400}.users{font-size:12px;color:#666;font-weight:400}.none{color:#666;font-size:13px}
 summary.h2{font-size:1.5em;font-weight:700;margin:28px 0 8px;cursor:pointer}summary.h3{font-size:1.15em;font-weight:700}
@@ -550,11 +581,11 @@ h2{margin-top:28px}
 
     private const string HtmlScript = """
 </main><script>
-const off=new Set(),q=document.getElementById('q'),cat=document.getElementById('cat'),proj=document.getElementById('proj');
+const off=new Set(),q=document.getElementById('q'),cat=document.getElementById('cat'),proj=document.getElementById('proj'),hu=document.getElementById('hideUnused');
 function apply(){const t=q.value.toLowerCase(),c=cat.value,p=proj.value;document.querySelectorAll('details.g').forEach(d=>{
 const ok=!off.has(d.dataset.sev)&&(!c||d.dataset.cat===c)&&(!p||d.dataset.project===p)&&(!t||d.textContent.toLowerCase().includes(t));d.style.display=ok?'':'none';});}
 document.querySelectorAll('.card').forEach(c=>c.onclick=()=>{const s=c.dataset.sev;off.has(s)?off.delete(s):off.add(s);c.classList.toggle('off');apply();});
-q.oninput=apply;cat.onchange=apply;proj.onchange=apply;
+q.oninput=apply;cat.onchange=apply;proj.onchange=apply;if(hu)hu.onchange=()=>document.body.classList.toggle('hide-unused',hu.checked);
 function openHash(){const id=decodeURIComponent(location.hash.slice(1)),el=id&&document.getElementById(id);if(!el)return;
 for(let e=el;e;e=e.parentElement)if(e.tagName==='DETAILS')e.open=true;el.scrollIntoView();}
 window.addEventListener('hashchange',openHash);openHash();
@@ -570,12 +601,13 @@ window.addEventListener('hashchange',openHash);openHash();
         {
             r.Source, r.Target, r.StartedAt, DurationSeconds = r.Duration.TotalSeconds,
             Summary = Enum.GetValues<Severity>().ToDictionary(s => s.ToString(), r.Count),
+            UnusedSummary = Enum.GetValues<Severity>().ToDictionary(s => s.ToString(), r.CountUnused),
             Findings = r.Ordered.Select(f => new
             {
                 f.RuleId, f.Title, f.Severity, f.Confidence, f.Category, f.File, f.Line, f.Snippet, f.Message,
                 f.Remediation, f.Cwe, f.Owasp, f.References, f.Tags, f.Location, f.Fingerprint,
                 f.GroupId, f.ItemId, Project = string.IsNullOrEmpty(f.Project) ? ProjectIndex.RootId : f.Project,
-                Suppressed = false, SuppressedReason = (string?)null, f.Detail, f.NotInProject, f.RuleFamily
+                Suppressed = false, SuppressedReason = (string?)null, f.Detail, f.NotInProject, f.RuleFamily, f.Unused, f.UnusedMember
             }),
             Endpoints = r.Endpoints.Select(e => new
             {
@@ -587,7 +619,7 @@ window.addEventListener('hashchange',openHash);openHash();
                 g.GroupId, g.RuleId, g.RuleFamily, g.Project, g.Category, g.Text.Title, g.Text.Description, g.Text.Impact,
                 Remediation = Fix(g), g.Text.Caution, g.Severity, g.Confidence,
                 Distribution = g.Distribution.OrderByDescending(kv => kv.Key).ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
-                g.PlaceCount, g.FileCount, ItemIds = g.Items.Select(i => i.ItemId)
+                g.PlaceCount, g.FileCount, g.UnusedCount, ItemIds = g.Items.Select(i => i.ItemId)
             }),
             Projects = m.Projects.Select(p => new { p.Id, p.Name, Role = p.Role.ToString().ToLowerInvariant(), p.UsingApplications }),
             SuppressedSummary = new { MinSeverity = r.HiddenByMinSeverity.Count }

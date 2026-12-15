@@ -373,4 +373,64 @@ public sealed class ReporterTests
         for (var i = s.IndexOf(sub, StringComparison.Ordinal); i >= 0; i = s.IndexOf(sub, i + sub.Length, StringComparison.Ordinal)) n++;
         return n;
     }
+
+    private static Finding Dead(Finding f)
+    {
+        f.Unused = true;
+        f.UnusedMember = "Helper.Old";
+        return f;
+    }
+
+    [Fact]
+    public void Unused_CardAndItemsLabelled_LiveFirst_SeverityUnchanged()
+    {
+        var m = Build(FullProjects, new[]
+        {
+            Dead(F("api", "R1", Severity.Critical)), F("api", "R2", Severity.Medium, 1, snippet: "canli();"), Dead(F("api", "R2", Severity.High, 2, snippet: "olu();"))
+        }, new[] { Text("R1"), Text("R2") });
+
+        Assert.Equal(new[] { "R2", "R1" }, m.Groups.Select(g => g.RuleId)); // tümü kullanılmayan kodda olan kart sonda
+        Assert.Equal(new[] { "R2", "R1" }, m.Top10.Select(g => g.RuleId));
+        var dead = m.Groups.Single(g => g.RuleId == "R1");
+        var mixed = m.Groups.Single(g => g.RuleId == "R2");
+        Assert.True(dead.Unused);
+        Assert.Equal(Severity.Critical, dead.Severity);
+        Assert.False(mixed.Unused);
+        Assert.Equal(1, mixed.UnusedCount);
+        Assert.Equal(new[] { false, true }, mixed.Items.Select(i => i.Unused));
+        Assert.Equal("Helper.Old", mixed.Items[1].UnusedMember);
+
+        var html = Reporter.Html(m);
+        Assert.Contains("id=\"hideUnused\"", html);
+        Assert.Contains("KULLANILMIYOR", Summary(Card(html, dead.GroupId)));
+        Assert.Contains("1 yer kullanılmayan kodda", Summary(Card(html, mixed.GroupId)));
+        Assert.Contains("Helper.Old", Card(html, mixed.GroupId));
+        Assert.Contains("<small>1 kullanılmayan kodda</small>", html);
+
+        var md = Reporter.Markdown(m);
+        Assert.Contains("KULLANILMIYOR: `Helper.Old`", md);
+        Assert.Contains("| 🔴 KRİTİK | 1 | 1 | 1 |", md);
+    }
+
+    [Fact]
+    public void Unused_NothingShownWhenNoDeadCode()
+    {
+        var m = FullModel();
+        Assert.DoesNotContain("id=\"hideUnused\"", Reporter.Html(m));
+        Assert.DoesNotContain("ullanılmayan", Reporter.Markdown(m));
+    }
+
+    [Fact]
+    public void Json_HasUnusedFields()
+    {
+        var m = Build(FullProjects, new[] { Dead(F("api", "R1")), F("api", "R2") }, new[] { Text("R1"), Text("R2") });
+        using var doc = JsonDocument.Parse(Reporter.Json(m));
+        var root = doc.RootElement;
+        Assert.Equal(1, root.GetProperty("UnusedSummary").GetProperty("High").GetInt32());
+        var f = root.GetProperty("Findings").EnumerateArray().Single(x => x.GetProperty("RuleId").GetString() == "R1");
+        Assert.True(f.GetProperty("Unused").GetBoolean());
+        Assert.Equal("Helper.Old", f.GetProperty("UnusedMember").GetString());
+        var g = root.GetProperty("Groups").EnumerateArray().Single(x => x.GetProperty("RuleId").GetString() == "R1");
+        Assert.Equal(1, g.GetProperty("UnusedCount").GetInt32());
+    }
 }

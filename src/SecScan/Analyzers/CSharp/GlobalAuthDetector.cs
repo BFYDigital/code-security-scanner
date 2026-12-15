@@ -13,8 +13,10 @@ public static class GlobalAuthDetector
 {
     private const string FilterPattern = "Filters.Add(new AuthorizeAttribute)";
 
-    public static IReadOnlyDictionary<string, GlobalAuthInfo> Detect(CSharpProject cs, ProjectIndex index)
+    /// <param name="customAuth">Projede tanımlı yetki filtreleri; null ise aynı proje modeliyle oluşturulur.</param>
+    public static IReadOnlyDictionary<string, GlobalAuthInfo> Detect(CSharpProject cs, ProjectIndex index, CustomAuthFilters? customAuth = null)
     {
+        customAuth ??= new CustomAuthFilters(new ClassResolver(cs, index));
         var result = new Dictionary<string, GlobalAuthInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var app in index.Projects.Where(p => p.Role == ProjectRole.Application))
         {
@@ -39,7 +41,7 @@ public static class GlobalAuthDetector
                 {
                     var ps = m.ParameterList.Parameters;
                     if (!m.Modifiers.Any(SyntaxKind.StaticKeyword) || ps.Count == 0 || !ps[0].Modifiers.Any(SyntaxKind.ThisKeyword)) continue;
-                    if (!Scan(m, null).Any()) continue;
+                    if (!Scan(m, null, customAuth).Any()) continue;
                     var required = ps.Skip(1).Count(x => x.Default is null && !x.Modifiers.Any(SyntaxKind.ParamsKeyword));
                     var max = ps.Any(x => x.Modifiers.Any(SyntaxKind.ParamsKeyword)) ? int.MaxValue : ps.Count - 1;
                     if (!protectedHelpers.TryGetValue(m.Identifier.Text, out var l)) protectedHelpers[m.Identifier.Text] = l = new();
@@ -50,7 +52,7 @@ public static class GlobalAuthDetector
             foreach (var (tree, rel) in ownTrees)
             {
                 var root = tree.GetRoot();
-                foreach (var hit in Scan(root, filters))
+                foreach (var hit in Scan(root, filters, customAuth))
                     evidence.Add($"{rel}:{hit.Line} — {hit.Pattern}");
                 if (protectedHelpers.Count == 0) continue;
                 foreach (var inv in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
@@ -71,7 +73,7 @@ public static class GlobalAuthDetector
             {
                 var owners = index.ProjectsOf(rel);
                 if (owners.Count != 1 || owners[0] != ProjectIndex.RootId) continue;
-                foreach (var hit in Scan(tree.GetRoot(), fl)) ev.Add($"{rel}:{hit.Line} — {hit.Pattern}");
+                foreach (var hit in Scan(tree.GetRoot(), fl, customAuth)) ev.Add($"{rel}:{hit.Line} — {hit.Pattern}");
             }
             result[ProjectIndex.RootId] = new GlobalAuthInfo(ev.Count > 0, ev, fl.Distinct(StringComparer.Ordinal).ToList());
         }
@@ -99,7 +101,7 @@ public static class GlobalAuthDetector
         };
     }
 
-    private static IEnumerable<(int Line, string Pattern)> Scan(SyntaxNode node, List<string>? filters)
+    private static IEnumerable<(int Line, string Pattern)> Scan(SyntaxNode node, List<string>? filters, CustomAuthFilters customAuth)
     {
         var hits = new List<(int, string)>();
         foreach (var n in node.DescendantNodesAndSelf())
@@ -119,14 +121,12 @@ public static class GlobalAuthDetector
                     && CSharpProject.InvokedName(recv) == "MapControllers":
                     hits.Add((CSharpProject.LineOf(inv), "MapControllers().RequireAuthorization"));
                     break;
-                case InvocationExpressionSyntax add when CSharpProject.InvokedName(add) == "Add"
-                    && add.Expression is MemberAccessExpressionSyntax { Expression: var r }
-                    && LastSegment(r).Equals("Filters", StringComparison.OrdinalIgnoreCase)
-                    && add.ArgumentList.Arguments.FirstOrDefault()?.Expression is ObjectCreationExpressionSyntax created:
-                    var type = CSharpProject.CreatedTypeName(created) ?? "";
+                case InvocationExpressionSyntax add when CustomAuthFilters.RegisteredFilter(add) is { } type:
                     filters?.Add(type);
                     if (type is "AuthorizeAttribute" or "Authorize")
                         hits.Add((CSharpProject.LineOf(add), FilterPattern));
+                    else if (customAuth.Recognizes(type, add))
+                        hits.Add((CSharpProject.LineOf(add), $"Filters.Add({type}) (projede tanımlı yetki filtresi)"));
                     break;
             }
         }

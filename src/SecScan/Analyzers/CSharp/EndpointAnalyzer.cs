@@ -10,7 +10,6 @@ namespace SecScan.Analyzers.CSharp;
 /// <summary>Extracts the HTTP attack surface (route, verb, auth) and reports authorization gaps.</summary>
 public sealed class EndpointAnalyzer
 {
-    private static readonly Regex CommentedAuthorize = new(@"//\s*\[\s*Authorize", RegexOptions.Compiled);
     private static readonly Regex SecretParameterExact = new(@"^(token|auth|key|apikey|api_key|password|pwd|secret)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex SecretParameterSuffix = new(@"(Token|ApiKey|Password|Secret)$", RegexOptions.Compiled);
     private static readonly HashSet<string> NonQueryBindings = new(StringComparer.Ordinal) { "FromHeader", "FromBody", "FromForm" };
@@ -28,10 +27,13 @@ public sealed class EndpointAnalyzer
 
     private readonly Func<string, bool>? _isGloballyProtected;
     private readonly ClassResolver? _resolver;
+    private readonly CustomAuthFilters _customAuth;
+    private readonly bool _globallyProtected;
 
     /// <param name="classes">Proje kapsamlı taban sınıf çözümleyici; null ise tüm taramada ad tablosu kullanılır.</param>
     /// <param name="isGloballyProtected">Endpoint dosyasının göreli yolu → global yetkiyle korunuyor mu; null ise projedeki tek bayrak kullanılır.</param>
-    public EndpointAnalyzer(CSharpProject project, Func<string, bool>? isGloballyProtected = null, ClassResolver? classes = null)
+    /// <param name="customAuth">Projede tanımlı yetki filtreleri; null ise <paramref name="classes"/> ile oluşturulur.</param>
+    public EndpointAnalyzer(CSharpProject project, Func<string, bool>? isGloballyProtected = null, ClassResolver? classes = null, CustomAuthFilters? customAuth = null)
     {
         _project = project;
         _resolver = classes;
@@ -40,6 +42,12 @@ public sealed class EndpointAnalyzer
             foreach (var (tree, _) in project.Trees)
                 foreach (var c in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
                     _classes.TryAdd(c.Identifier.Text, c);
+
+        _customAuth = customAuth ?? new CustomAuthFilters(classes ?? new ClassResolver(project, null));
+        _globallyProtected = project.HasGlobalAuthorization;
+        if (isGloballyProtected is null && !_globallyProtected)
+            _globallyProtected = project.Trees.Any(t => t.Tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Any(i => CustomAuthFilters.RegisteredFilter(i) is { } f && _customAuth.Recognizes(f, i)));
     }
 
     public void Run()
@@ -55,7 +63,7 @@ public sealed class EndpointAnalyzer
     }
 
     private bool IsGloballyProtected(SyntaxNode node) =>
-        _isGloballyProtected is null ? _project.HasGlobalAuthorization : _isGloballyProtected(_project.PathOf(node));
+        _isGloballyProtected is null ? _globallyProtected : _isGloballyProtected(_project.PathOf(node));
 
     private void AnalyzeController(ClassDeclarationSyntax cls)
     {
@@ -170,13 +178,17 @@ public sealed class EndpointAnalyzer
         });
     }
 
-    /// <summary>null = no auth attribute; "anonymous" = AllowAnonymous; otherwise description.</summary>
-    private static string? ResolveAuth(SyntaxList<AttributeListSyntax> lists)
+    /// <summary>null = no auth attribute; "anonymous" = AllowAnonymous; "filter:X" = project-defined auth filter; otherwise description.</summary>
+    private string? ResolveAuth(SyntaxList<AttributeListSyntax> lists)
     {
         var attrs = CSharpProject.Attributes(lists).ToList();
         if (attrs.Any(a => CSharpProject.AttrName(a) == "AllowAnonymous")) return "anonymous";
         var auths = attrs.Where(a => CSharpProject.AttrName(a) == "Authorize").ToList();
-        if (auths.Count == 0) return null;
+        if (auths.Count == 0)
+        {
+            var custom = attrs.Where(a => _customAuth.Recognizes(CSharpProject.AttrName(a), a)).Select(CSharpProject.AttrName).Distinct().ToList();
+            return custom.Count == 0 ? null : string.Join(", ", custom.Select(n => "filter:" + n));
+        }
 
         var parts = new List<string>();
         foreach (var a in auths)
@@ -252,7 +264,7 @@ public sealed class EndpointAnalyzer
         return _classes.TryGetValue(first, out var b) && b != cls ? b : null;
     }
 
-    private static bool HasCommentedAuthorize(MemberDeclarationSyntax member)
+    private bool HasCommentedAuthorize(MemberDeclarationSyntax member)
     {
         // Comments may sit before the attributes, between them, or between attributes and modifiers.
         var headerEnd = member switch
@@ -263,7 +275,7 @@ public sealed class EndpointAnalyzer
         };
         return member.DescendantTrivia(new Microsoft.CodeAnalysis.Text.TextSpan(member.FullSpan.Start, headerEnd - member.FullSpan.Start))
             .Concat(member.GetLeadingTrivia())
-            .Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) && CommentedAuthorize.IsMatch(t.ToString()));
+            .Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) && _customAuth.IsCommentedAuth(t.ToString(), member));
     }
 
     private static IEnumerable<string> RouteTemplates(SyntaxList<AttributeListSyntax> lists) =>
