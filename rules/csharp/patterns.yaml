@@ -60,7 +60,7 @@ rules:
     patterns:
       - '(?i)\b(password|passwd|pwd|secret|secretkey|apikey|api_key|clientsecret|privatekey|signingkey|jwtkey)\b\s*=\s*"[^"\s]{6,}"'
       - 'new\s+SymmetricSecurityKey\(\s*Encoding\.\w+\.GetBytes\(\s*"'
-      - '(?i)(Password|Pwd)\s*=\s*[^;"]{3,};'
+      - '(?i)[";]\s*(Password|Pwd)=[^;"\s{]{3,}'
     not-patterns: ['(?i)(example|sample|placeholder|changeme|your_|\{0\}|\*\*\*|xxx)', '^\s*//']
     message: Gizli bilgi kaynak kodda sabit; repo erişimi olan herkes görebilir, rotasyon zorlaşır.
     remediation: Secret'ları ortam değişkeni, Azure Key Vault / HashiCorp Vault veya user-secrets ile yönetin.
@@ -107,6 +107,30 @@ rules:
     message: Kırılabilir veya desen sızdıran şifreleme kullanılıyor.
     remediation: AES-GCM (AesGcm) kullanın.
 
+  - id: CS-CRYPTO-004
+    title: Parola geri çözülebilir biçimde saklanıyor
+    severity: high
+    confidence: medium
+    cwe: CWE-257
+    owasp: A02:2021 Cryptographic Failures
+    patterns:
+      - '(?i)\bDecrypt\w*\s*\([^;]*\b\w*(password|sifre|şifre|parola|pwd)\w*'
+      - '(?i)\b\w*(password|sifre|şifre|parola|pwd)\w*\s*=\s*[^;=]*\bEncrypt\w*\s*\('
+    not-patterns:
+      - '(?i)(password|sifre|şifre|parola|pwd)\w*(token|hint|url|reset|policy|expir|length|changed|question)'
+      - '(?i)(smtp|mail|ftp|sms|db|conn|service|api|ldap|proxy)\w*(password|sifre|şifre|parola|pwd)'
+    message: Parola şifre çözme fonksiyonundan geçiyor; tek yönlü hash yerine geri çözülebilir şifrelemeyle saklanıyor. Anahtar ele geçerse tüm parolalar açığa çıkar.
+    remediation: Parolaları PBKDF2/bcrypt/Argon2 ile tek yönlü hash'leyin (ASP.NET Identity PasswordHasher); mevcut kayıtları ilk girişte yeniden hash'leyin.
+
+  - id: CS-TLS-002
+    title: Eski TLS/SSL sürümü zorlanıyor
+    severity: medium
+    cwe: CWE-327
+    owasp: A02:2021 Cryptographic Failures
+    patterns: ['\bSecurityProtocolType\.(Ssl3|Tls|Tls11)\b']
+    message: SSL 3.0, TLS 1.0 ve TLS 1.1 kırılabilir protokollerdir; giden bağlantılar bu sürümlerle kurulabilir.
+    remediation: Bu satırı kaldırıp işletim sisteminin varsayılanını (SystemDefault) kullanın veya yalnızca Tls12/Tls13 belirtin.
+
   - id: CS-CRYPTO-003
     title: Güvenlik amaçlı tahmin edilebilir rastgele sayı
     severity: low
@@ -126,9 +150,12 @@ rules:
     patterns:
       - 'ServerCertificateCustomValidationCallback\s*=\s*\(?[^;]*=>\s*true'
       - 'ServerCertificateValidationCallback\s*[+]?=\s*\(?[^;]*=>\s*true'
+      - 'ValidationCallback\s*[+]?=\s*[^;]*=>\s*\{\s*return\s+true\s*;'
+      - 'ValidationCallback\s*[+]?=\s*delegate\b[^;]*\{\s*return\s+true'
       - 'DangerousAcceptAnyServerCertificateValidator'
     message: Tüm sertifikalar kabul ediliyor; ortadaki adam (MITM) saldırısı ile trafik okunabilir/değiştirilebilir.
     remediation: Doğrulamayı kapatmayın; iç CA kullanılıyorsa sertifikayı güven deposuna ekleyin veya pinning yapın.
+    caution: Doğrulamayı kapatmak yerine güvenilen kök sertifikayı veya sertifikayı tanımlayın. Test ortamı için konan bu ayarı üretime taşımayın.
 
   # ---------------------------------------------------------------- Deserialization / XML
   - id: CS-DESER-002
@@ -191,6 +218,17 @@ rules:
     message: Sınırsız istek gövdesi disk/bellek tüketimi ile servis dışı bırakmaya (DoS) yol açabilir.
     remediation: '[RequestSizeLimit(50_000_000)] gibi makul bir sınır koyun.'
 
+  - id: CS-LIMIT-001
+    title: İstek boyutu sınırı en büyük değere çekilmiş
+    severity: medium
+    cwe: CWE-400
+    owasp: A04:2021 Insecure Design
+    patterns:
+      - '\b(MultipartBodyLengthLimit|ValueLengthLimit|MultipartHeadersLengthLimit|MaxRequestBodySize|MaxRequestBufferSize)\s*=\s*(int\.MaxValue|long\.MaxValue|null)\b'
+      - '\[RequestSizeLimit\(\s*(int|long)\.MaxValue'
+    message: İstek gövdesi pratikte sınırsız; büyük istekler disk ve bellek tüketerek servisi durdurabilir.
+    remediation: Uygulamanın gerçek ihtiyacına göre bir sınır koyun (ör. form için 50 MB); büyük yükleme gereken uçlarda yalnız o uca özel sınır verin.
+
   # ---------------------------------------------------------------- Hata / bilgi ifşası
   - id: CS-ERR-001
     title: Exception detayı istemciye dönüyor
@@ -198,30 +236,16 @@ rules:
     confidence: low
     cwe: CWE-209
     owasp: A05:2021 Security Misconfiguration
-    patterns: ['(error|message|Message)\s*=\s*[^;]*\b(ex|e|exception)\.(Message|StackTrace|ToString\(\))', '(error|message)\s*[+]=\s*[^;]*\bex\.(Message|StackTrace)', 'GetBaseException\(\)\.Message']
+    patterns:
+      - '(error|message|Message)\s*=\s*[^;]*\b(ex|e|exception)\.(Message|StackTrace|ToString\(\))'
+      - '(error|message)\s*[+]=\s*[^;]*\bex\.(Message|StackTrace)'
+      - 'GetBaseException\(\)\.Message'
+      - '\b(BadRequest|StatusCode|Ok|Content|Json|Problem|InternalServerError)\s*\([^;]*\b(ex|e|exc|exception|err)\.(Message|StackTrace|ToString\(\))'
+      - '\b(ex|e|exc|exception|err)\.StackTrace\b'
+      - '\b(ex|e|exc|exception|err)\.ToString\(\)'
+    not-patterns: ['(?i)\b_?(log|logger|trace|debug|console)\w*\s*\.']
     message: İç hata mesajları (SQL, dosya yolu, sunucu adresi) saldırgana bilgi sızdırabilir.
     remediation: İstemciye genel mesaj + korelasyon id dönün; ayrıntıyı yalnızca loglayın.
-
-  - id: CS-ERR-002
-    title: Developer exception page koşulsuz açık
-    severity: medium
-    cwe: CWE-489
-    owasp: A05:2021 Security Misconfiguration
-    patterns: ['UseDeveloperExceptionPage\(\)']
-    file-must-not-contain: ['IsDevelopment\(\)']
-    message: Üretimde stack trace ve kaynak kod parçaları gösterilebilir.
-    remediation: Yalnızca env.IsDevelopment() altında kullanın.
-
-  - id: CS-SWAGGER-001
-    title: Swagger UI koşulsuz yayında
-    severity: low
-    confidence: low
-    cwe: CWE-200
-    owasp: A05:2021 Security Misconfiguration
-    patterns: ['\bUseSwaggerUI\(']
-    file-must-not-contain: ['IsDevelopment\(\)|IsStaging\(\)|IsProduction\(\)']
-    message: API şeması üretimde herkese açık olabilir; saldırı yüzeyini haritalamayı kolaylaştırır.
-    remediation: Swagger'ı yalnızca geliştirme/test ortamında açın veya yetkilendirme arkasına alın.
 
   - id: CS-LOG-001
     title: Hassas veri loglanıyor
@@ -233,6 +257,16 @@ rules:
     not-patterns: ['(?i)(invalid|wrong|hatalı|expired|missing) (password|token)']
     message: Parola/token gibi değerler log dosyalarına yazılabilir.
     remediation: Hassas alanları loglamayın veya maskeleyin.
+
+  - id: CS-LOG-002
+    title: İstek modeli bütün olarak loglanıyor
+    severity: low
+    confidence: low
+    cwe: CWE-532
+    owasp: A09:2021 Security Logging and Monitoring Failures
+    patterns: ['(?i)\b_?log\w*\b[^;]*\bSerialize\w*\s*\(\s*(request|req|model|input|dto|vm|viewmodel)\b']
+    message: İstek nesnesi bütün olarak log'a yazılıyor; içindeki kişisel veriler (TC kimlik no, telefon, e-posta) ve parolalar maskelenmeden log dosyasına düşer.
+    remediation: Yalnızca gerekli alanları loglayın veya kişisel veri alanlarını maskeleyin; gövde loglamayı varsayılan olarak kapalı tutun.
 
   - id: CS-CSRF-001
     title: Anti-forgery doğrulaması kapatılmış

@@ -16,13 +16,13 @@ sources:
 sanitizers:
   any: [GetFileName, GetFileNameWithoutExtension, ToSlug, GenerateSlug, Slugify, HtmlEncode, UrlEncode, EscapeDataString, NewGuid]
   sql: [EscapeSql, SqlEscape, SqlString, SqlLiteral, SqlStr, QuoteSql, SqlQuote, Literal, NString, SqlNullableString, SqlValue]
-  path: [GetFileName, GetSafeFileName, SanitizeFileName, ToSafeFileName, GetRandomFileName]
+  path: [GetFileName, GetSafeFileName, SanitizeFileName, ToSafeFileName, GetRandomFileName, CombineInside, EnsureInside, EnsureWithinRoot, SafeCombine]
   ssrf: []
   redirect: [IsLocalUrl, LocalRedirect]
   xss: [HtmlEncode, Encode, Sanitize]
 
 validators:
-  path: [IsPathInside, IsSubPathOf, EnsureInsideRoot, IsSafePath, ValidatePath]
+  path: [IsPathInside, IsSubPathOf, IsUnderRoot, EnsureInsideRoot, IsSafePath, ValidatePath]
   ssrf: [IsAllowedHost, IsAllowedUrl, IsTrustedUrl, ValidateUrl, EnsureAllowedHost, IsWhitelisted]
   redirect: [IsLocalUrl]
   upload: [IsAllowedUpload, IsAllowedExtension, ValidateFile, ValidateUpload, CheckExtension, IsValidFile]

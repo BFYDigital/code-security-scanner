@@ -1,3 +1,4 @@
+using SecScan.Rules;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,98 +10,44 @@ namespace SecScan.Analyzers.CSharp;
 /// <summary>Extracts the HTTP attack surface (route, verb, auth) and reports authorization gaps.</summary>
 public sealed class EndpointAnalyzer
 {
+    private static readonly Regex SecretParameterExact = new(@"^(token|auth|key|apikey|api_key|password|pwd|secret)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex SecretParameterSuffix = new(@"(Token|ApiKey|Password|Secret)$", RegexOptions.Compiled);
+    private static readonly HashSet<string> NonQueryBindings = new(StringComparer.Ordinal) { "FromHeader", "FromBody", "FromForm" };
     private static readonly Dictionary<string, string> VerbAttributes = new()
     {
         ["HttpGet"] = "GET", ["HttpPost"] = "POST", ["HttpPut"] = "PUT", ["HttpDelete"] = "DELETE",
         ["HttpPatch"] = "PATCH", ["HttpHead"] = "HEAD", ["HttpOptions"] = "OPTIONS"
     };
 
-    /// <summary>Framework filter base types (ASP.NET Core, MVC 5, Web API 2) a custom authorization attribute can derive from.</summary>
-    private static readonly HashSet<string> FilterBaseTypes = new(StringComparer.Ordinal)
-    {
-        "AuthorizationFilterAttribute", "ActionFilterAttribute", "FilterAttribute", "TypeFilterAttribute", "ServiceFilterAttribute",
-        "IAuthorizationFilter", "IAsyncAuthorizationFilter", "IAuthenticationFilter", "IActionFilter", "IAsyncActionFilter"
-    };
-
-    /// <summary>Evidence that a filter rejects the request as unauthenticated/forbidden.</summary>
-    private static readonly Regex RejectsRequest = new(
-        @"HttpStatusCode\s*\.\s*(Unauthorized|Forbidden)|Status40[13]|StatusCode\s*=\s*40[13]\b|\b(Unauthorized|Forbid|Challenge)(Result|ObjectResult)?\b",
-        RegexOptions.Compiled);
-
     private readonly CSharpProject _project;
     private readonly Dictionary<string, ClassDeclarationSyntax> _classes = new(StringComparer.Ordinal);
-    /// <summary>Attribute names (without "Attribute" suffix) of project-defined filters that enforce authorization.</summary>
-    private readonly HashSet<string> _customAuthAttributes = new(StringComparer.Ordinal);
-    private bool _hasGlobalCustomAuth;
 
     public List<EndpointInfo> Endpoints { get; } = new();
     public List<Finding> Findings { get; } = new();
 
-    public EndpointAnalyzer(CSharpProject project)
+    private readonly Func<string, bool>? _isGloballyProtected;
+    private readonly ClassResolver? _resolver;
+    private readonly CustomAuthFilters _customAuth;
+    private readonly bool _globallyProtected;
+
+    /// <param name="classes">Proje kapsamlı taban sınıf çözümleyici; null ise tüm taramada ad tablosu kullanılır.</param>
+    /// <param name="isGloballyProtected">Endpoint dosyasının göreli yolu → global yetkiyle korunuyor mu; null ise projedeki tek bayrak kullanılır.</param>
+    /// <param name="customAuth">Projede tanımlı yetki filtreleri; null ise <paramref name="classes"/> ile oluşturulur.</param>
+    public EndpointAnalyzer(CSharpProject project, Func<string, bool>? isGloballyProtected = null, ClassResolver? classes = null, CustomAuthFilters? customAuth = null)
     {
         _project = project;
-        foreach (var (tree, _) in project.Trees)
-            foreach (var c in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
-                _classes.TryAdd(c.Identifier.Text, c);
+        _resolver = classes;
+        _isGloballyProtected = isGloballyProtected;
+        if (classes is null)
+            foreach (var (tree, _) in project.Trees)
+                foreach (var c in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+                    _classes.TryAdd(c.Identifier.Text, c);
 
-        foreach (var cls in _classes.Values)
-            if (IsCustomAuthFilter(cls))
-                _customAuthAttributes.Add(cls.Identifier.Text.EndsWith("Attribute", StringComparison.Ordinal)
-                    ? cls.Identifier.Text[..^"Attribute".Length] : cls.Identifier.Text);
-
-        _hasGlobalCustomAuth = _customAuthAttributes.Count > 0 && project.Trees.Any(t =>
-            t.Tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>().Any(IsGlobalCustomAuthRegistration));
-
-        var names = new[] { "Authorize" }.Concat(_customAuthAttributes).Select(Regex.Escape);
-        _commentedAuth = new Regex(@"//\s*\[\s*(" + string.Join("|", names) + @")(Attribute)?\s*[\](,]", RegexOptions.Compiled);
-    }
-
-    private readonly Regex _commentedAuth;
-
-    /// <summary>
-    /// A project class is an authorization filter when it derives from a framework filter type (directly or through
-    /// other project classes) and somewhere in that chain rejects the request with 401/403. Derived
-    /// <c>AuthorizeAttribute</c>s always count. Sample: Web API <c>class Auth : ActionFilterAttribute</c> setting
-    /// <c>actionContext.Response = new HttpResponseMessage(HttpStatusCode.Unauthorized)</c>.
-    /// </summary>
-    private bool IsCustomAuthFilter(ClassDeclarationSyntax cls)
-    {
-        var derivesFromFilter = false;
-        var rejects = false;
-        var seen = new HashSet<ClassDeclarationSyntax>();
-        for (var c = cls; c is not null && seen.Add(c); c = BaseClass(c))
-        {
-            foreach (var t in c.BaseList?.Types ?? default)
-            {
-                var name = t.Type.ToString().Split('<')[0].Split('.').Last();
-                if (name == "AuthorizeAttribute") return true;
-                if (FilterBaseTypes.Contains(name)) derivesFromFilter = true;
-            }
-            rejects |= RejectsRequest.IsMatch(c.ToString()) || TypeFilterTargetRejects(c);
-        }
-        return derivesFromFilter && rejects;
-    }
-
-    /// <summary>ASP.NET Core <c>[X] : TypeFilterAttribute { X() : base(typeof(XFilter)) }</c>: the work happens in XFilter.</summary>
-    private bool TypeFilterTargetRejects(ClassDeclarationSyntax c) =>
-        c.Members.OfType<ConstructorDeclarationSyntax>()
-            .SelectMany(ctor => ctor.Initializer?.ArgumentList.Arguments ?? default)
-            .Select(a => a.Expression).OfType<TypeOfExpressionSyntax>()
-            .Select(t => t.Type.ToString().Split('.').Last())
-            .Any(n => _classes.TryGetValue(n, out var target) && RejectsRequest.IsMatch(target.ToString()));
-
-    /// <summary><c>config.Filters.Add(new Auth())</c>, <c>filters.Add(new AuthAttribute())</c>, <c>options.Filters.Add&lt;Auth&gt;()</c>.</summary>
-    private bool IsGlobalCustomAuthRegistration(InvocationExpressionSyntax inv)
-    {
-        if (inv.Expression is not MemberAccessExpressionSyntax ma || ma.Name.Identifier.Text != "Add") return false;
-        if (!Regex.IsMatch(ma.Expression.ToString(), @"(^|\.)[Ff]ilters$")) return false;
-        var typeName = ma.Name is GenericNameSyntax g
-            ? g.TypeArgumentList.Arguments.FirstOrDefault()?.ToString()
-            : inv.ArgumentList.Arguments.FirstOrDefault()?.Expression is ObjectCreationExpressionSyntax oc ? CSharpProject.CreatedTypeName(oc) : null;
-        if (typeName is null) return false;
-        typeName = typeName.Split('.').Last();
-        if (typeName.EndsWith("Attribute", StringComparison.Ordinal)) typeName = typeName[..^"Attribute".Length];
-        return _customAuthAttributes.Contains(typeName);
+        _customAuth = customAuth ?? new CustomAuthFilters(classes ?? new ClassResolver(project, null));
+        _globallyProtected = project.HasGlobalAuthorization;
+        if (isGloballyProtected is null && !_globallyProtected)
+            _globallyProtected = project.Trees.Any(t => t.Tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Any(i => CustomAuthFilters.RegisteredFilter(i) is { } f && _customAuth.Recognizes(f, i)));
     }
 
     public void Run()
@@ -114,6 +61,9 @@ public sealed class EndpointAnalyzer
             }
         }
     }
+
+    private bool IsGloballyProtected(SyntaxNode node) =>
+        _isGloballyProtected is null ? _globallyProtected : _isGloballyProtected(_project.PathOf(node));
 
     private void AnalyzeController(ClassDeclarationSyntax cls)
     {
@@ -129,7 +79,7 @@ public sealed class EndpointAnalyzer
 
             var methodAuth = ResolveAuth(m.AttributeLists);
             var explicitAnon = methodAuth == "anonymous" || (methodAuth is null && classAuth == "anonymous");
-            var auth = methodAuth ?? classAuth ?? (_project.HasGlobalAuthorization || _hasGlobalCustomAuth ? "global-policy" : "anonymous");
+            var auth = methodAuth ?? classAuth ?? (IsGloballyProtected(m) ? "global-policy" : "anonymous");
             var commented = auth == "anonymous" && (classAuthCommented || HasCommentedAuthorize(m));
 
             var verbs = Verbs(m).DefaultIfEmpty(("ANY", null)).ToList();
@@ -176,42 +126,55 @@ public sealed class EndpointAnalyzer
                     sev = stateChanging ? Severity.High : Severity.Medium;
                     msg = $"{ep.HttpMethod} /{ep.Route} hiçbir yetkilendirme özniteliği taşımıyor ve global yetki politikası bulunamadı; anonim erişilebilir.";
                 }
-                Add("CS-AUTH-001", "Yetkilendirmesiz endpoint", sev, Confidence.High, m, msg,
-                    "Controller veya action seviyesine [Authorize(\"Permissions:...\")] ekleyin; anonim olması gerekiyorsa bilinçli olarak [AllowAnonymous] ile işaretleyin. Ayrıca global FallbackPolicy tanımlamayı değerlendirin.");
+                Add(BuiltinRules.AuthUnprotected, sev, Confidence.High, m, ep.HttpMethod, msg);
             }
             else if (ep.Auth == "anonymous" && explicitAnon && stateChanging)
             {
-                Add("CS-AUTH-003", "Anonim durum değiştiren endpoint", Severity.Info, Confidence.Medium, m,
-                    $"{ep.HttpMethod} /{ep.Route} [AllowAnonymous] ile açık. Login/health gibi bilinçli bir uç değilse yetki ekleyin.",
-                    "Anonim erişimin gerekli olduğunu doğrulayın; rate limit ve girdi doğrulaması uygulayın.");
+                Add(BuiltinRules.AuthAnonymousWrite, Severity.Info, Confidence.Medium, m, ep.HttpMethod,
+                    $"{ep.HttpMethod} /{ep.Route} [AllowAnonymous] ile açık. Login/health gibi bilinçli bir uç değilse yetki ekleyin.");
             }
             else if (ep.Auth == "authenticated" && stateChanging && controllerUsesPolicies)
             {
-                Add("CS-AUTH-002", "Yetki (permission) kontrolü olmayan işlem", Severity.Medium, Confidence.Medium, m,
-                    $"{ep.HttpMethod} /{ep.Route} yalnızca [Authorize] (oturum açmış herhangi bir kullanıcı) ile korunuyor; aynı controller'daki diğer işlemler permission politikası kullanıyor.",
-                    "İşleme özel bir politika/rol tanımlayın (örn. [Authorize(\"Permissions:XXX\")]). Sunucular arası çağrılar için ayrı bir servis kimliği/rolü kullanın.");
+                Add(BuiltinRules.AuthPermissionMissing, Severity.Medium, Confidence.Medium, m, ep.HttpMethod,
+                    $"{ep.HttpMethod} /{ep.Route} yalnızca [Authorize] (oturum açmış herhangi bir kullanıcı) ile korunuyor; aynı controller'daki diğer işlemler permission politikası kullanıyor.");
             }
+        }
+
+        // MVC'de (Controller) POST'taki basit tipler formdan bağlanır; Web API'de ([ApiController], ControllerBase, ApiController) query'den.
+        var bindsSimpleFromQuery = IsApiController(cls);
+        foreach (var group in endpoints.GroupBy(e => e.M))
+        {
+            if (!group.Any(e => e.Ep.HttpMethod is "GET" or "ANY" || (e.Ep.Auth == "anonymous" && bindsSimpleFromQuery))) continue;
+            var secret = group.Key.ParameterList.Parameters.FirstOrDefault(IsSecretQueryParameter);
+            if (secret is null) continue;
+            var ep = group.First().Ep;
+            var where = ep.Route.Length > 0 ? "/" + ep.Route : group.Key.Identifier.Text;
+            Add(BuiltinRules.AuthSecretInQuery, Severity.Medium, Confidence.Medium, group.Key, ep.HttpMethod,
+                $"{where} '{secret.Identifier.Text}' parametresini query string'den alıyor; gizli bilgi query string'de olduğunda sunucu ve proxy log'larına, tarayıcı geçmişine düşer.");
         }
     }
 
-    private void Add(string id, string title, Severity sev, Confidence conf, MethodDeclarationSyntax m, string msg, string remediation)
+    /// <summary>Query'den bağlanan string parametre; adı gizli bilgi (token, anahtar, parola) belirtiyor.</summary>
+    private static bool IsSecretQueryParameter(ParameterSyntax p) =>
+        p.Type?.ToString() is "string" or "string?" or "String"
+        && !CSharpProject.Attributes(p.AttributeLists).Any(a => NonQueryBindings.Contains(CSharpProject.AttrName(a)))
+        && (SecretParameterExact.IsMatch(p.Identifier.Text) || SecretParameterSuffix.IsMatch(p.Identifier.Text));
+
+    private void Add(string id, Severity sev, Confidence conf, MethodDeclarationSyntax m, string httpMethod, string msg)
     {
         if (_project.IsSuppressed(m.Identifier.Parent!, id)) return;
         Findings.Add(new Finding
         {
             RuleId = id,
-            Title = title,
+            Title = "",
             Severity = sev,
             Confidence = conf,
             Category = "SAST",
             File = _project.PathOf(m),
             Line = CSharpProject.LineOf(m.Identifier.Parent!),
             Snippet = m.Identifier.Text + m.ParameterList,
-            Message = msg,
-            Remediation = remediation,
-            Cwe = id == "CS-AUTH-002" ? "CWE-285" : "CWE-306",
-            Owasp = "A01:2021 Broken Access Control",
-            References = { "https://learn.microsoft.com/aspnet/core/security/authorization/simple" }
+            HttpMethod = httpMethod,
+            Message = msg
         });
     }
 
@@ -223,7 +186,7 @@ public sealed class EndpointAnalyzer
         var auths = attrs.Where(a => CSharpProject.AttrName(a) == "Authorize").ToList();
         if (auths.Count == 0)
         {
-            var custom = attrs.Select(CSharpProject.AttrName).Where(_customAuthAttributes.Contains).Distinct().ToList();
+            var custom = attrs.Where(a => _customAuth.Recognizes(CSharpProject.AttrName(a), a)).Select(CSharpProject.AttrName).Distinct().ToList();
             return custom.Count == 0 ? null : string.Join(", ", custom.Select(n => "filter:" + n));
         }
 
@@ -243,26 +206,58 @@ public sealed class EndpointAnalyzer
 
     private string? InheritedAuth(ClassDeclarationSyntax cls)
     {
-        for (var c = BaseClass(cls); c is not null; c = BaseClass(c))
+        foreach (var c in BaseChain(cls))
         {
-            var a = ResolveAuth(c.AttributeLists);
-            if (a is not null) return a;
+            foreach (var part in PartsOf(c))
+            {
+                var a = ResolveAuth(part.AttributeLists);
+                if (a is not null) return a;
+            }
         }
         return null;
     }
 
     private string? InheritedRoute(ClassDeclarationSyntax cls)
     {
-        for (var c = BaseClass(cls); c is not null; c = BaseClass(c))
+        foreach (var c in BaseChain(cls))
         {
-            var r = RouteTemplates(c.AttributeLists).FirstOrDefault();
-            if (r is not null) return r;
+            foreach (var part in PartsOf(c))
+            {
+                var r = RouteTemplates(part.AttributeLists).FirstOrDefault();
+                if (r is not null) return r;
+            }
         }
         return null;
     }
 
+    private bool IsApiController(ClassDeclarationSyntax cls)
+    {
+        foreach (var c in BaseChain(cls, includeSelf: true))
+        {
+            var parts = PartsOf(c);
+            if (parts.Any(p => CSharpProject.HasAttribute(p.AttributeLists, "ApiController"))) return true;
+            var baseName = parts.Select(p => p.BaseList?.Types.FirstOrDefault()?.Type.ToString()).FirstOrDefault(t => t is not null)?.Split('<')[0].Split('.').Last();
+            if (baseName is "ControllerBase" or "ApiController") return true;
+            if (baseName == "Controller") return false;
+        }
+        return false;
+    }
+
+    private IReadOnlyList<ClassDeclarationSyntax> PartsOf(ClassDeclarationSyntax c) =>
+        _resolver is null ? new[] { c } : _resolver.Parts(c);
+
+    /// <summary>Base classes from nearest to farthest; stops on a cycle.</summary>
+    private IEnumerable<ClassDeclarationSyntax> BaseChain(ClassDeclarationSyntax cls, bool includeSelf = false)
+    {
+        var visited = new HashSet<ClassDeclarationSyntax> { PartsOf(cls)[0] };
+        if (includeSelf) yield return cls;
+        for (var c = BaseClass(cls); c is not null && visited.Add(PartsOf(c)[0]); c = BaseClass(c))
+            yield return c;
+    }
+
     private ClassDeclarationSyntax? BaseClass(ClassDeclarationSyntax cls)
     {
+        if (_resolver is not null) return _resolver.BaseOf(cls);
         var first = cls.BaseList?.Types.FirstOrDefault()?.Type.ToString();
         if (first is null) return null;
         first = first.Split('<')[0].Split('.').Last();
@@ -280,7 +275,7 @@ public sealed class EndpointAnalyzer
         };
         return member.DescendantTrivia(new Microsoft.CodeAnalysis.Text.TextSpan(member.FullSpan.Start, headerEnd - member.FullSpan.Start))
             .Concat(member.GetLeadingTrivia())
-            .Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) && _commentedAuth.IsMatch(t.ToString()));
+            .Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) && _customAuth.IsCommentedAuth(t.ToString(), member));
     }
 
     private static IEnumerable<string> RouteTemplates(SyntaxList<AttributeListSyntax> lists) =>

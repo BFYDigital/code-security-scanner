@@ -115,8 +115,11 @@ app.MapPost("/api/scan", async (ScanRequest req, ConnectionStore store) =>
                 Directory.CreateDirectory(GitCloner.TempRoot);
                 await GitCloner.CloneAsync(repo.CloneUrl, branch, client!.GitCredential, o.SourcePath!, job.Add, job.Cts.Token);
             }
-            var result = await ScanRunner.RunAsync(o, job.Cts.Token);
-            Reporter.Write(result, o.OutputDir, new[] { "html", "md", "json" });
+            var raw = await ScanRunner.ScanAsync(o, job.Cts.Token);
+            var model = SecScan.Triage.Triage.Build(raw, new SecScan.Triage.TriageOptions { MinSeverity = o.MinSeverity });
+            var result = model.Result;
+            RawStore.Write(raw, o.OutputDir);
+            Reporter.Write(model, o.OutputDir, new[] { "html", "md", "json" });
             job.Summary = Enum.GetValues<Severity>().ToDictionary(s => s.ToString(), s => result.Count(s));
             job.Add($"Tamamlandı: {result.Findings.Count} bulgu, {result.Duration.TotalSeconds:0.0} sn.");
             job.Status = "done";
@@ -257,7 +260,7 @@ app.MapGet("/api/reports", () =>
 
 app.MapGet("/reports/{name}/{file}", (string name, string file) =>
 {
-    if (!IsSafeName(name) || file is not ("secscan-report.html" or "secscan-report.md" or "secscan-report.json"))
+    if (!IsSafeName(name) || !ReportFiles.Served.Contains(file))
         return Results.NotFound();
     var path = Path.Combine(reportsRoot, name, file);
     if (!File.Exists(path)) return Results.NotFound();
@@ -296,7 +299,7 @@ app.MapGet("/api/rules", (string? source) =>
         files = rules.LoadedFiles,
         builtInDir = RuleLoader.BuiltInDir,
         userDir = RuleLoader.UserDir,
-        builtIn = new[] { "CS-AUTH-001 / 002 / 003 — Endpoint yetki analizi", "CS-SQLI-001 — SQL string birleştirme", "CS-UPLOAD-001 / 002 / 003 — Dosya yükleme doğrulaması" },
+        builtIn = rules.Builtin.OrderBy(b => b.Id, StringComparer.Ordinal).Select(b => $"{b.Id} — {b.Title}").ToArray(),
         warnings,
         items
     });

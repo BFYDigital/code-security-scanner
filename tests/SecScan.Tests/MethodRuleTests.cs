@@ -165,4 +165,28 @@ public sealed class MethodRuleTests : IDisposable
         Assert.Equal(new[] { "T-UNTESTED" }, report.Untested);
         Assert.DoesNotContain(RuleLoader.Load(new[] { root }).Rules, r => r.Id == "T-FROM-TESTS");
     }
+
+    private RuleSet Load(params string[] packs)
+    {
+        var dir = Path.Combine(_dir, "packs-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        for (var i = 0; i < packs.Length; i++) File.WriteAllText(Path.Combine(dir, $"{i}.yaml"), packs[i]);
+        return RuleLoader.Load(new[] { dir });
+    }
+
+    [Fact]
+    public void Disabled_AppliesToTheLastDefinitionOnly()
+    {
+        const string method = "method-rules:\n  - id: T-X\n    title: t\n    name: 'Sync'\n";
+        const string offPattern = "rules:\n  - id: T-X\n    title: t\n    disabled: true\n    patterns: ['x']\n";
+        // Önce kapatılıp sonra metot kuralı olarak yeniden tanımlanan kimlik kapalı sayılmaz.
+        Assert.DoesNotContain("T-X", Load(offPattern, method).DisabledIds);
+        Assert.Single(Load(offPattern, method).MethodRules);
+        // Kapatma en sonda ise geçerlidir.
+        Assert.Contains("T-X", Load(method, offPattern).DisabledIds);
+        Assert.Empty(Load(method, offPattern).MethodRules);
+        var off = Load(method, method + "    disabled: true\n");
+        Assert.Contains("T-X", off.DisabledIds);
+        Assert.Empty(off.MethodRules);
+    }
 }

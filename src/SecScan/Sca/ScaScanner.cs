@@ -42,9 +42,6 @@ public sealed class ScaScanner
             var users = collector.Packages
                 .Where(p => p.Ecosystem == pkg.Ecosystem && p.Name.Equals(pkg.Name, StringComparison.OrdinalIgnoreCase) && p.Version == pkg.Version)
                 .ToList();
-            var direct = users.Any(u => u.Direct);
-            var approximate = users.All(u => u.Approximate);
-            var projects = string.Join(", ", users.Select(u => u.Project).Distinct());
 
             foreach (var id in ids[i].Distinct())
             {
@@ -57,44 +54,56 @@ public sealed class ScaScanner
                 var (sev, scoreText) = SeverityOf(vuln);
                 var fixedIn = FixedVersion(vuln, pkg);
                 var summary = vuln?["summary"]?.GetValue<string>() ?? FirstLine(vuln?["details"]?.GetValue<string>()) ?? id;
-                var tags = new List<string> { id };
-                tags.AddRange(cves);
-                var msg = $"{pkg.Name} {pkg.Version} ({(direct ? "doğrudan" : "geçişli")} bağımlılık) — {summary}";
-                if (approximate)
-                {
-                    tags.Add("approximate-version");
-                    msg += $" Not: kesin sürüm bilinmiyor (lock dosyası yok veya sürüm aralığı/floating); aralığın alt sınırı {pkg.Version} varsayıldı.";
-                }
-
                 var kevHit = cves.Select(c => kev.GetValueOrDefault(c)).FirstOrDefault(k => k is not null);
-                if (kevHit is not null)
-                {
-                    sev = Severity.Critical;
-                    tags.Add("CISA-KEV");
-                    msg += $" ⚠ CISA KEV: sahada aktif olarak istismar ediliyor (eklenme {kevHit.DateAdded}{(kevHit.Ransomware == "Known" ? ", fidye yazılımı kampanyalarında kullanıldı" : "")}).";
-                }
-                if (scoreText is not null) msg += $" {scoreText}.";
+                var (sev2, malicious) = ApplyThreat(sev, id, kevHit is not null);
+                sev = sev2;
 
                 var refs = new List<string> { $"https://osv.dev/vulnerability/{id}" };
                 refs.AddRange(vuln?["references"]?.AsArray().Select(r => r?["url"]?.GetValue<string>()).Where(u => u is not null).Take(3).Select(u => u!) ?? Enumerable.Empty<string>());
+                var cwe = vuln?["database_specific"]?["cwe_ids"]?.AsArray().FirstOrDefault()?.GetValue<string>();
 
-                vulnFindings.Add((new Finding
+                // Proje başına bir bulgu: mesajdaki doğrudan/geçişli ve yaklaşık sürüm notu o projeye göredir.
+                foreach (var f in FanOut(pkg, users, user =>
                 {
-                    RuleId = "SCA-VULN",
-                    Title = $"Zafiyetli bağımlılık: {pkg.Name} {pkg.Version}",
-                    Severity = sev,
-                    Confidence = approximate ? Confidence.Medium : Confidence.High,
-                    Category = "SCA",
-                    File = projects,
-                    Message = msg,
-                    Remediation = fixedIn is not null
-                        ? $"{pkg.Name} paketini en az {fixedIn} sürümüne yükseltin{(direct ? "" : " (geçişli bağımlılık: üst paketi güncelleyin veya doğrudan PackageReference ile sabitleyin)")}."
-                        : "Düzeltilmiş sürüm bilinmiyor; paketi alternatifle değiştirmeyi veya etkilenen özelliği devre dışı bırakmayı değerlendirin.",
-                    Cwe = vuln?["database_specific"]?["cwe_ids"]?.AsArray().FirstOrDefault()?.GetValue<string>(),
-                    Owasp = "A06:2021 Vulnerable and Outdated Components",
-                    References = refs,
-                    Tags = tags
-                }, cves));
+                    var tags = new List<string> { id };
+                    tags.AddRange(cves);
+                    var msg = $"{user.Name} {user.Version} ({(user.Direct ? "doğrudan" : "geçişli")} bağımlılık) — {summary}";
+                    if (user.Approximate)
+                    {
+                        tags.Add("approximate-version");
+                        msg += $" Not: kesin sürüm bilinmiyor (lock dosyası yok veya sürüm aralığı/floating); aralığın alt sınırı {user.Version} varsayıldı.";
+                    }
+                    if (malicious)
+                    {
+                        tags.Add("malicious-package");
+                        msg += " ⚠ Kötü amaçlı paket olarak işaretlenmiş (OSV MAL).";
+                    }
+                    if (kevHit is not null)
+                    {
+                        tags.Add("CISA-KEV");
+                        msg += $" ⚠ CISA KEV: sahada aktif olarak istismar ediliyor (eklenme {kevHit.DateAdded}{(kevHit.Ransomware == "Known" ? ", fidye yazılımı kampanyalarında kullanıldı" : "")}).";
+                    }
+                    if (scoreText is not null) msg += $" {scoreText}.";
+                    return new Finding
+                    {
+                        RuleId = BuiltinRules.ScaVuln,
+                        Title = $"Zafiyetli bağımlılık: {user.Name} {user.Version}",
+                        Severity = sev,
+                        Confidence = user.Approximate ? Confidence.Medium : Confidence.High,
+                        Category = "SCA",
+                        Package = new PackageInfo(user.Ecosystem, user.Name, user.Version, user.Direct, id,
+                            user.Scope, user.Approximate, fixedIn, null, kevHit is not null, malicious),
+                        Message = msg,
+                        Remediation = fixedIn is not null
+                            ? $"{user.Name} paketini en az {fixedIn} sürümüne yükseltin{(user.Direct ? "" : " (geçişli bağımlılık: üst paketi güncelleyin veya doğrudan PackageReference ile sabitleyin)")}."
+                            : "Düzeltilmiş sürüm bilinmiyor; paketi alternatifle değiştirmeyi veya etkilenen özelliği devre dışı bırakmayı değerlendirin.",
+                        Cwe = cwe,
+                        Owasp = "A06:2021 Vulnerable and Outdated Components",
+                        References = new List<string>(refs),
+                        Tags = tags
+                    };
+                }))
+                    vulnFindings.Add((f, cves));
             }
         }
 
@@ -104,6 +113,7 @@ public sealed class ScaScanner
             var best = cves.Select(c => epss.TryGetValue(c, out var s) ? s : (double?)null).Max();
             if (best is not null)
             {
+                f.Package = f.Package! with { Epss = best };
                 f.Tags.Add($"EPSS {best:P1}");
                 f.Message += $" EPSS: önümüzdeki 30 günde istismar olasılığı %{best * 100:0.0}.";
             }
@@ -112,6 +122,39 @@ public sealed class ScaScanner
 
         Log.Info($"  CISA KEV kataloğu: {kev.Count} kayıt; {vulnFindings.Count} paket zafiyeti eşleşti.");
         return findings;
+    }
+
+    /// <summary>MAL- advisory'si kötü amaçlı paket sayılır; MAL- ve KEV önemi kritiğe çıkarır.</summary>
+    internal static (Severity Severity, bool Malicious) ApplyThreat(Severity sev, string advisoryId, bool kev)
+    {
+        var malicious = advisoryId.StartsWith("MAL-", StringComparison.OrdinalIgnoreCase);
+        return (malicious || kev ? Severity.Critical : sev, malicious);
+    }
+
+    /// <summary>
+    /// Bir paket×advisory için proje başına bir bulgu üretir. <paramref name="build"/> o projeye göre özetlenmiş
+    /// kullanıcı kaydını alır (Direct = projede herhangi bir doğrudan kayıt; Approximate = hepsi yaklaşık);
+    /// File ve Project projenin manifest yoluna ayarlanır.
+    /// </summary>
+    internal static List<Finding> FanOut(PackageRef pkg, IReadOnlyList<PackageRef> users, Func<PackageRef, Finding> build)
+    {
+        var result = new List<Finding>();
+        foreach (var byProject in users.GroupBy(u => u.Project, StringComparer.OrdinalIgnoreCase))
+        {
+            var list = byProject.ToList();
+            var perProject = pkg with
+            {
+                Project = list[0].Project,
+                Direct = list.Any(u => u.Direct),
+                Approximate = list.All(u => u.Approximate),
+                Scope = PackageScope.Merge(list.Select(u => u.Scope))
+            };
+            var f = build(perProject);
+            f.File = perProject.Project;
+            f.Project = perProject.Project;
+            result.Add(f);
+        }
+        return result;
     }
 
     private IEnumerable<Finding> CheckFrameworks(PackageCollector c)
@@ -123,12 +166,13 @@ public sealed class ScaScanner
                 if (!Regex.IsMatch(tf, eol.Pattern, RegexOptions.IgnoreCase)) continue;
                 yield return new Finding
                 {
-                    RuleId = "SCA-EOL-FRAMEWORK",
+                    RuleId = BuiltinRules.ScaEolFramework,
                     Title = $"Desteği bitmiş hedef framework: {tf}",
                     Severity = SeverityParser.Parse(eol.Severity),
                     Confidence = Confidence.High,
                     Category = "SCA",
                     File = project,
+                    Project = project,
                     Line = line,
                     Snippet = tf,
                     Message = eol.Message,
@@ -156,12 +200,14 @@ public sealed class ScaScanner
 
                 yield return new Finding
                 {
-                    RuleId = string.IsNullOrEmpty(eol.Id) ? "SCA-EOL-PACKAGE" : eol.Id,
+                    RuleId = string.IsNullOrEmpty(eol.Id) ? BuiltinRules.ScaEolPackage : eol.Id,
                     Title = $"Desteği bitmiş / terk edilmiş paket: {pkg.Name} {pkg.Version}",
                     Severity = SeverityParser.Parse(eol.Severity),
                     Confidence = Confidence.High,
                     Category = "SCA",
                     File = pkg.Project,
+                    Project = pkg.Project,
+                    Package = new PackageInfo(pkg.Ecosystem, pkg.Name, pkg.Version, pkg.Direct, null),
                     Snippet = $"{pkg.Name} {pkg.Version}",
                     Message = eol.Message,
                     Remediation = eol.Replacement is null ? "Bakımı süren bir alternatife geçin." : $"Önerilen alternatif: {eol.Replacement}",
@@ -200,7 +246,7 @@ public sealed class ScaScanner
                 if (!Regex.IsMatch(img.Image, eol.Pattern, RegexOptions.IgnoreCase)) continue;
                 yield return new Finding
                 {
-                    RuleId = string.IsNullOrEmpty(eol.Id) ? "SCA-EOL-IMAGE" : eol.Id,
+                    RuleId = string.IsNullOrEmpty(eol.Id) ? BuiltinRules.ScaEolImage : eol.Id,
                     Title = $"Desteği bitmiş / sabitlenmemiş container imajı: {img.Image}",
                     Severity = SeverityParser.Parse(eol.Severity),
                     Confidence = Confidence.High,

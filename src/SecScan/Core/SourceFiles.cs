@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace SecScan.Core;
@@ -20,17 +21,85 @@ public sealed class SourceFiles
         ".aspx", ".ascx", ".master", ".asax", ".ashx", ".asmx", ".svc"
     };
 
+    /// <summary>
+    /// Derleme çıktısındaki yapılandırma kopyaları (bin/publish altındaki config ve appsettings, dönüştürülmüş Web.config).
+    /// "publish" küçük harfle aranır: büyük harfli "Publish" çoğunlukla kaynak klasördür (ör. MVC Area).
+    /// </summary>
+    private static readonly Regex BuildOutputConfig = new(
+        @"(^|/)(bin|(?-i:publish))/(.*/)?([^/]+\.config|appsettings[^/]*\.json)$|(^|/)obj/(.*/)?TransformWebConfig/(.*/)?web\.config$",
+        RegexOptions.IgnoreCase);
+
     private readonly Dictionary<string, string> _cache = new();
     private readonly List<Regex> _excludes;
+    private readonly List<Regex> _userExcludes;
 
     public string Root { get; }
     public IReadOnlyList<string> Files { get; }
 
+    /// <summary>
+    /// Git'te izlenen derleme çıktısı yapılandırma dosyaları (tam yol). bin/obj normalde taranmaz; repoya girmiş
+    /// kopyalar ise sunucuya da gider. Git yoksa veya klasör depo değilse boştur.
+    /// </summary>
+    public IReadOnlyList<string> BuildOutputFiles { get; }
+
     public SourceFiles(string root, IEnumerable<string> extraExcludes)
     {
         Root = Path.GetFullPath(root);
-        _excludes = DefaultExcludes.Concat(extraExcludes).Select(Glob.ToRegex).ToList();
-        Files = Enumerate().ToList();
+        _userExcludes = extraExcludes.Select(Glob.ToRegex).ToList();
+        _excludes = DefaultExcludes.Select(Glob.ToRegex).Concat(_userExcludes).ToList();
+        BuildOutputFiles = Directory.Exists(Root) ? TrackedBuildOutput().ToList() : new List<string>();
+        // İzlenen kopyalar yalnız sır kurallarıyla taranır; normal listede ikinci kez yer almaz.
+        var buildOutput = BuildOutputFiles.ToHashSet(StringComparer.Ordinal);
+        // Diskten okunma sırası işletim sistemine göre değişir; göreli '/' yoluna göre sıralama her yerde aynı sonucu verir.
+        Files = Enumerate().Where(f => !buildOutput.Contains(f)).OrderBy(Relative, StringComparer.Ordinal).ToList();
+    }
+
+    private IEnumerable<string> TrackedBuildOutput()
+    {
+        var tracked = GitTrackedFiles();
+        if (tracked is null)
+        {
+            Log.Info("git bulunamadı veya klasör bir git deposu değil; derleme çıktısı klasörleri taranmadı.");
+            return Array.Empty<string>();
+        }
+        return tracked
+            .Select(rel => rel.Replace('\\', '/'))
+            .Where(rel => BuildOutputConfig.IsMatch(rel) && !_userExcludes.Any(r => r.IsMatch(rel)))
+            .Select(rel => Path.GetFullPath(Path.Combine(Root, rel)))
+            .Where(f => File.Exists(f) && new FileInfo(f).Length <= 3_000_000);
+    }
+
+    /// <summary><c>git ls-files -z</c> çıktısı (köke göreli); hata, zaman aşımı veya depo yoksa null.</summary>
+    private List<string>? GitTrackedFiles()
+    {
+        var git = GitLocator.Find(Root);
+        if (git is null) return null;
+        try
+        {
+            var psi = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = Root,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            // Taranan deponun yapılandırması komut çalıştıramasın (fsmonitor kancası).
+            foreach (var a in new[] { "-c", "core.fsmonitor=false", "ls-files", "-z" }) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(30_000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                return null;
+            }
+            return p.ExitCode == 0 ? stdout.Result.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList() : null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return null;
+        }
     }
 
     private IEnumerable<string> Enumerate()
@@ -105,7 +174,9 @@ public sealed class SourceFiles
 public static class Glob
 {
     /// <summary>Converts a glob (**, *, ?) evaluated against a '/'-separated relative path to a regex.</summary>
-    public static Regex ToRegex(string glob)
+    public static Regex ToRegex(string glob) => ToRegex(glob, true);
+
+    public static Regex ToRegex(string glob, bool compiled)
     {
         glob = glob.Replace('\\', '/');
         var sb = new System.Text.StringBuilder("^");
@@ -142,7 +213,7 @@ public static class Glob
             }
         }
         sb.Append('$');
-        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        return new Regex(sb.ToString(), compiled ? RegexOptions.IgnoreCase | RegexOptions.Compiled : RegexOptions.IgnoreCase);
     }
 }
 
